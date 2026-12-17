@@ -31,7 +31,7 @@ void *azm_test_calloc(size_t, size_t);
 #define M_PI 3.14159265358979323846
 #endif
 #define OLA_NORM 1.5f /* sum of squared periodic Hann at 75 % overlap */
-#define NCACHE 64     /* processed frames kept per deck (1 MB); must exceed frames per CHUNK */
+#define NCACHE 512    /* processed frames kept per deck (8 MB, ~5.9 s): a loop up to that length plays from the cache, so its restart does not recompute frames on the real-time thread; must exceed frames per CHUNK */
 #define XF 1024       /* crossfade on any gain change, 23 ms (no clicks on stem toggles) */
 #define NOUT 3        /* crossfade state per output: 0 normal, 1 split stem, 2 split rest */
 

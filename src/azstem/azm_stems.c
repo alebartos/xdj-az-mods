@@ -19,6 +19,21 @@ static azm_engine *g_azm_eng[NDECK];
 static _Atomic(azm_track *) g_azm_trk[NDECK];
 static _Atomic int g_azm_busy[NDECK]; /* audio threads inside azm_engine_process */
 static _Atomic long g_azm_reads[NDECK];
+/* Timing for probestat: the largest read handed to the engine, the slowest call (us), calls over
+ * 2 ms and reads over 4096 frames, and the thread of the last slow call (to tell EP147's real-time
+ * reader from a pre-render thread). */
+static _Atomic long g_azm_maxn[NDECK], g_azm_maxus[NDECK], g_azm_slow[NDECK], g_azm_big[NDECK];
+static _Atomic long g_azm_slowtid[NDECK], g_azm_lasttid[NDECK];
+static long azm_us(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (long) t.tv_sec * 1000000L + t.tv_nsec / 1000;
+}
+static void azm_atomic_max(_Atomic long *a, long v) {
+    long o = atomic_load_explicit(a, memory_order_relaxed);
+    while (v > o && !atomic_compare_exchange_weak_explicit(a, &o, v, memory_order_relaxed, memory_order_relaxed)) {
+    }
+}
 /* EP147's resampler delay for the loaded source (ofsload.c's table): a deck sample index holds
  * source time index - delay, so the engine runs at index - delay and reads at time + delay. */
 static _Atomic long g_azm_delay[NDECK];
@@ -193,8 +208,19 @@ static void azm_inject(int deck, void *self, Float2 *dst, const Pos32 *pos, long
         azm_engine_set_gains(e, g);
         long dl = atomic_load_explicit(&g_azm_delay[deck], memory_order_relaxed);
         azm_rdctx c = {self, pos, dl};
+        long t0 = azm_us();
         azm_engine_process(e, start - dl, n, (float *) dst, azm_read_orig, &c);
+        long dt = azm_us() - t0;
         atomic_fetch_add_explicit(&g_azm_reads[deck], 1, memory_order_relaxed);
+        azm_atomic_max(&g_azm_maxn[deck], (long) n);
+        azm_atomic_max(&g_azm_maxus[deck], dt);
+        if (n > 4096)
+            atomic_fetch_add_explicit(&g_azm_big[deck], 1, memory_order_relaxed);
+        if (dt > 2000) {
+            atomic_fetch_add_explicit(&g_azm_slow[deck], 1, memory_order_relaxed);
+            atomic_store_explicit(&g_azm_slowtid[deck], (long) syscall(SYS_gettid), memory_order_relaxed);
+        } else if ((atomic_load_explicit(&g_azm_reads[deck], memory_order_relaxed) & 1023) == 0)
+            atomic_store_explicit(&g_azm_lasttid[deck], (long) syscall(SYS_gettid), memory_order_relaxed);
     }
     atomic_fetch_sub_explicit(&g_azm_busy[deck], 1, memory_order_acq_rel);
 }

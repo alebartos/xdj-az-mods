@@ -618,8 +618,15 @@ static void probestat_write(void) {
         for (int d = 0; d < NDECK; d++) {
             if (!azm_active(d))
                 continue;
-            fprintf(f, "azm%d delay=%ld reads=%ld\n", d, atomic_load_explicit(&g_azm_delay[d], memory_order_relaxed),
-                    atomic_load_explicit(&g_azm_reads[d], memory_order_relaxed));
+            fprintf(f, "azm%d delay=%ld reads=%ld maxn=%ld maxus=%ld slow=%ld big=%ld slowtid=%ld tid=%ld\n", d,
+                    atomic_load_explicit(&g_azm_delay[d], memory_order_relaxed),
+                    atomic_load_explicit(&g_azm_reads[d], memory_order_relaxed),
+                    atomic_load_explicit(&g_azm_maxn[d], memory_order_relaxed),
+                    atomic_load_explicit(&g_azm_maxus[d], memory_order_relaxed),
+                    atomic_load_explicit(&g_azm_slow[d], memory_order_relaxed),
+                    atomic_load_explicit(&g_azm_big[d], memory_order_relaxed),
+                    atomic_load_explicit(&g_azm_slowtid[d], memory_order_relaxed),
+                    atomic_load_explicit(&g_azm_lasttid[d], memory_order_relaxed));
         }
         fprintf(f, "evict_calls=%d evict_req=%u\n",
                 atomic_load_explicit(&g_evict_calls, memory_order_relaxed),
