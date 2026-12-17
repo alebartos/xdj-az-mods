@@ -214,12 +214,18 @@ static void write_stems(const azmod_state *s) {
         settings_write(STEMS_CTRL_PATH[d], line, (size_t) n, 0);
     }
 }
-/* Pad -> azstem stem mapping. azstem bit order: 0 vocals, 1 other (INST),
- * 2 bass, 3 drums. Pads 1-4 toggle one stem each (VOCAL/INST/BASS/DRUM, the
- * overlay strip order); pads 5-8 solo; mute-all lives in the menu. */
-#define PAD_MUTEALL 0xfu /* no pad uses it; mod_menu_overlay.c still tests for it */
-static const unsigned char PAD_TGL[4] = {0x1u, 0x2u, 0x4u, 0x8u};
-static const int PAD_LEDSTEM[4] = {0, 1, 2, 3};
+/* Pad -> azstem stem mapping (xdj-az-stems layout). azstem bit order: 0 vocals, 1 inst
+ * (MELODY), 2 bass, 3 drums (KICK). Top row: pad1 VOCALS, pad2 MELODY, pads 3-4 off.
+ * Bottom row: pad5 KICK, pad6 BASS, pad7 off, pad8 INSTRUMENTAL: mutes melody, bass and
+ * kick together (any of them on -> all three off, else all three on). Low bits = the
+ * pad's stems; PAD_MUTEALL = act on them as one group. 0 = the pad does nothing. */
+#define PAD_MUTEALL 0x100u
+static const unsigned short PAD_TGL[8] = {0x1u, 0x2u, 0, 0, 0x8u, 0x4u, 0, PAD_MUTEALL | 0xEu};
+/* LED color per pad, {R, G, B}: blue, yellow, red, orange (EP147's beat-loop orange), white. */
+static const unsigned char PAD_RGB[8][3] = {
+    {0x00, 0x00, 0xff}, {0xff, 0xe0, 0x00}, {0, 0, 0}, {0, 0, 0},
+    {0xff, 0x00, 0x00}, {0xc1, 0x63, 0x00}, {0, 0, 0}, {0xff, 0xff, 0xff},
+};
 
 /* Which stems this deck's track has (bit k = slot k), from azstem_present();
  * 0 = unknown (nothing loaded yet, or an azstem without the export) and then
@@ -235,73 +241,18 @@ static int g_sfx_led_mode;                       /* 1 = pads 5-8 are FX pads */
 /* bit f = effect f on (azstem_stem_fx_on); __atomic: the message thread reads it for the tile art */
 static unsigned g_sfx_led_on[AZMOD_STEM_DECKS];
 static void build_pad_led(const azmod_state *s, int d, unsigned char *out) {
-    /* Same per-stem colors as the overlay strip. */
-    static const unsigned char RGB[AZMOD_STEM_COUNT][3] = {
-        {0x00, 0xff, 0x00}, /* pad1 VOCAL  green  */
-        {0xff, 0x00, 0x00}, /* pad2 INST   red    */
-        {0xff, 0x00, 0xc0}, /* pad3 BASS   magenta */
-        {0x00, 0x00, 0xff}, /* pad4 DRUMS  blue   */
-    };
-    for (int p = 0; p < AZMOD_STEM_COUNT; p++) { /* pads 1-4 */
-        int on;
-        if (PAD_LEDSTEM[p] < 0) {
-            on = 0;
-            for (int k = 0; k < AZMOD_STEM_COUNT; k++)
-                on |= s->stem_on[d][k];
-        } else
-            on = s->stem_on[d][PAD_LEDSTEM[p]];
+    for (int p = 0; p < 8; p++) {
         unsigned char *e = out + p * 4;
-        if (PAD_LEDSTEM[p] >= 0 && g_stem_pm[d] && !(g_stem_pm[d] >> PAD_LEDSTEM[p] & 1u)) {
-            e[0] = e[1] = e[2] = e[3] = 0; /* no such stem: dark, the no-stems tell */
-            continue;
-        }
-        e[0] = on ? RGB[p][0] : (unsigned char) (RGB[p][0] >> 3); /* R (dim = >>3) */
-        e[1] = on ? RGB[p][1] : (unsigned char) (RGB[p][1] >> 3); /* G */
-        e[2] = on ? RGB[p][2] : (unsigned char) (RGB[p][2] >> 3); /* B */
-        e[3] = 0;
-    }
-    /* Pads 5-8 SOLO: bright white on the soloed stem (the only one on, which is
-     * what a solo press leaves; pressing it again un-solos), dim on the rest,
-     * dark where the track has no such stem. LED values are linear light, so
-     * dim 0x14 (~1/12 of full) matches pads 1-4's >>3 step. */
-    int non = 0, which = -1;
-    for (int k = 0; k < AZMOD_STEM_COUNT; k++)
-        if (s->stem_on[d][k]) {
-            non++;
-            which = k;
-        }
-    /* FX pads: the pad palette's SPRING green, bright while the effect is on and dim while
-     * ready, dark where the track has no such stem. Pad order VOCAL ECHO, INST ECHO, INST BRAKE,
-     * DRUMS ECHO. */
-    static const int FX_STEM[4] = {0, 1, 1, 3};
-    static const azmod_pad_color FX_PAL[AZMOD_PAD_PALETTE_COUNT] = AZMOD_PAD_PALETTE;
-    const uint32_t fx_led = FX_PAL[17].led; /* 17 SPRING */
-    for (int i = 0; g_sfx_led_mode && i < 4 && AZMOD_STEM_COUNT + i < 8; i++) {
-        unsigned char *e = out + (AZMOD_STEM_COUNT + i) * 4;
-        if (g_stem_pm[d] && !(g_stem_pm[d] >> FX_STEM[i] & 1u)) {
-            e[0] = e[1] = e[2] = e[3] = 0;
-            continue;
-        }
-        unsigned on = (__atomic_load_n(&g_sfx_led_on[d], __ATOMIC_RELAXED) >> i) & 1u;
-        const unsigned sh = on ? 0 : 3; /* the dim step of pads 1-4 */
-        e[0] = (unsigned char) (((fx_led >> 16) & 0xffu) >> sh);
-        e[1] = (unsigned char) (((fx_led >> 8) & 0xffu) >> sh);
-        e[2] = (unsigned char) ((fx_led & 0xffu) >> sh);
-        e[3] = 0;
-    }
-    for (int i = 0; !g_sfx_led_mode && i < AZMOD_STEM_COUNT && AZMOD_STEM_COUNT + i < 8; i++) {
-        unsigned char *e = out + (AZMOD_STEM_COUNT + i) * 4;
-        if (g_stem_pm[d] && !(g_stem_pm[d] >> i & 1u)) {
-            e[0] = e[1] = e[2] = e[3] = 0;
-            continue;
-        }
-        unsigned char v = (non == 1 && which == i) ? 0xff : 0x14;
-        e[0] = e[1] = e[2] = v;
-        e[3] = 0;
-    }
-    for (int i = 2 * AZMOD_STEM_COUNT; i < 8; i++) {
-        unsigned char *e = out + i * 4;
+        unsigned m = PAD_TGL[p] & 0xFu;
         e[0] = e[1] = e[2] = e[3] = 0;
+        if (!m || (g_stem_pm[d] && !(g_stem_pm[d] & m)))
+            continue; /* unused pad, or none of its stems in the track: dark */
+        int on = 0;
+        for (int k = 0; k < AZMOD_STEM_COUNT; k++)
+            if (m >> k & 1u)
+                on |= s->stem_on[d][k];
+        for (int c = 0; c < 3; c++) /* full when audible, dim (>>3) when muted */
+            e[c] = on ? PAD_RGB[p][c] : (unsigned char) (PAD_RGB[p][c] >> 3);
     }
 }
 

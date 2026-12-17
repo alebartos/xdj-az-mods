@@ -35,7 +35,7 @@ static int g_mixer_fd = -1; /* /dev/subucom_spi3.0, the panel input bus:
                              * strobe pair bit at byte 6 (0x00/0x08 per detent),
                              * knob click at byte 31 bit 0. Not the ErP bus. */
 static volatile unsigned g_pad_req[AZMOD_STEM_DECKS] = {
-    0}; /* pads 1..4: bits 0..3 pending stem mute toggle */
+    0}; /* pads 1..8: bits 0..7 pending pad press (PAD_TGL in azmod.c) */
 static volatile unsigned g_pad_solo_req[AZMOD_STEM_DECKS] = {
     0}; /* pads 5..8: bits 0..3 pending stem solo */
 /* Stem FX pads (stem_fx_pads.h): the overlay sets the mode and resolves azstem's two calls;
@@ -1521,19 +1521,17 @@ static void erp_pads_drum_roll(uint8_t *eb, int d, int ld, int off, int mode_off
     }
 }
 
-/* Stems: pads 1-4 toggle mute, pads 5-8 solo vocals / inst / bass / drums; all eight are
+/* Stems: each pad acts per PAD_TGL (azmod.c; xdj-az-stems layout); all eight are
  * swallowed so beat loop never fires underneath. Pad 8 is the drums solo here whatever the
  * Drum Roll mod is set to: drum roll owns pad 8 only in SLIP LOOP, which is decided before
  * this. Do not gate this on g_drum_arm. */
 static void erp_pads_stems(uint8_t *eb, int ld, int off, unsigned padbits, unsigned rise8,
-                           int fxpads, int crc_in) {
-    if (rise8 & 0x0Fu) {
+                           int crc_in) {
+    /* xdj-az-stems layout: every pad is a stem pad (PAD_TGL in azmod.c), no solo or FX row */
+    if (rise8) {
         g_dbg_reqraised[ld] |= rise8 & 0x0Fu;
-        __atomic_or_fetch(&g_pad_req[ld], rise8 & 0x0Fu, __ATOMIC_ACQ_REL);
+        __atomic_or_fetch(&g_pad_req[ld], rise8 & 0xFFu, __ATOMIC_ACQ_REL);
     }
-    unsigned solo8 = fxpads ? 0u : rise8 & 0xF0u; /* FX pads: erp_side hands 5-8 to sfxp_frame */
-    if (solo8)
-        __atomic_or_fetch(&g_pad_solo_req[ld], (solo8 >> 4) & 0x0Fu, __ATOMIC_ACQ_REL);
     if (padbits && crc_in) {
         eb[off] &= (uint8_t) ~0xFFu;
         frame_crc_stamp(eb, 28);
@@ -1577,16 +1575,13 @@ static void erp_side(uint8_t *eb, int d, int crc_in) {
 #endif
     unsigned (*fx_on)(int) = __atomic_load_n(&g_sfx_on_fn, __ATOMIC_ACQUIRE);
     int (*fx)(int, int, int) = __atomic_load_n(&g_sfx_fn, __ATOMIC_ACQUIRE);
-    int fxpads = fx_on && fx && __atomic_load_n(&g_stemfx_pads, __ATOMIC_RELAXED);
     unsigned fxrise = 0;
     const int drum = __atomic_load_n(&g_drum_arm, __ATOMIC_RELAXED) && drum_mode_is_slip(d, ld);
     erp_drum_hold(d, ld, drum, rise8);
     if (drum)
         erp_pads_drum_roll(eb, d, ld, off, mode_off, padbits, rise8, crc_in);
     else if (__atomic_load_n(&g_erp_active[ld], __ATOMIC_RELAXED) && stems_page(d, ld)) {
-        erp_pads_stems(eb, ld, off, padbits, rise8, fxpads, crc_in);
-        if (fxpads)
-            fxrise = (rise8 >> 4) & 0x0Fu;
+        erp_pads_stems(eb, ld, off, padbits, rise8, crc_in);
     }
     /* Every frame, whatever the pads do now: a held FX pad's release must reach the effect it
      * started. The clock is read only while a press is new or held. */

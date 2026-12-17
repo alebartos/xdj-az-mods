@@ -50,7 +50,8 @@ typedef enum {
  * waveform, deck 2's at the bottom. Gated by the STEMS mod (az_on(AZF_STEMS)). */
 /* Stem palette, 0xRRGGBB, in azstem's stem order (VOCAL, INST, BASS, DRUMS). The pad pills,
  * mini lanes, layered waveform and per-column recoloring all read it from here. */
-#define AZMOD_STEM_PALETTE {0x22E022u, 0xFF3030u, 0xFF33CCu, 0x4060FFu}
+/* vocals blue, melody yellow, bass orange, kick red (xdj-az-stems layout) */
+#define AZMOD_STEM_PALETTE {0x2F6BFFu, 0xFFD21Au, 0xFF8C1Au, 0xFF3030u}
 #define AZMOD_STEM_COUNT 4
 #define AZMOD_STEM_DECKS 4 /* stem-capable decks: Deck 1..4 (azstem engine is NDECK=4) */
 #include <unistd.h>

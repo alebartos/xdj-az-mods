@@ -1640,20 +1640,23 @@ static void ov_sync_deck_pads(struct overlay_ctx *c, int d) {
         seqblk_write(&g_pad_led[d], blk); /* the bus copies it whole or not at all */
     }
     stem_tiles_apply(d); /* native tile art follows stem_on[] */
-    unsigned req = __atomic_exchange_n(&g_pad_req[d], 0, __ATOMIC_ACQ_REL); /* pads 1-4 */
+    unsigned req = __atomic_exchange_n(&g_pad_req[d], 0, __ATOMIC_ACQ_REL); /* pads 1-8 */
     if (req) {
-        for (int p = 0; p < AZMOD_STEM_COUNT; p++) {
+        for (int p = 0; p < 8; p++) {
             if (!(req & (1u << p)))
                 continue;
-            if (PAD_TGL[p] == PAD_MUTEALL) { /* pad4 MUTE/SOLO: silence all / restore */
+            unsigned m = PAD_TGL[p] & 0xFu;
+            if (PAD_TGL[p] & PAD_MUTEALL) { /* group pad: silence the group / restore it */
                 int anyon = 0;
                 for (int k = 0; k < AZMOD_STEM_COUNT; k++)
-                    anyon |= g_state.stem_on[d][k];
+                    if (m >> k & 1u)
+                        anyon |= g_state.stem_on[d][k];
                 for (int k = 0; k < AZMOD_STEM_COUNT; k++)
-                    g_state.stem_on[d][k] = anyon ? false : true;
+                    if (m >> k & 1u)
+                        g_state.stem_on[d][k] = anyon ? false : true;
             } else { /* toggle the pad's stem(s) */
                 for (int k = 0; k < AZMOD_STEM_COUNT; k++)
-                    if (PAD_TGL[p] & (1u << k))
+                    if (m >> k & 1u)
                         g_state.stem_on[d][k] = !g_state.stem_on[d][k];
             }
         }
