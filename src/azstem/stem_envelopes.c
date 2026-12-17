@@ -494,6 +494,7 @@ static inline void stem_mix(const deck_stems *dk, unsigned em, long nf, double f
  * (stem_frames = 0) first, NULL each slot before releasing its memory, and fence
  * between, so a hook still running never dereferences freed memory. */
 static void free_stems(int d) {
+    azm_drop(d); /* an AZM track on this deck goes with the stems */
     deck_stems *dk = &g_dk[d];
     atomic_store_explicit(&dk->stem_off, 0, memory_order_relaxed);
     atomic_fetch_add_explicit(&g_ofs_epoch[d], 1, memory_order_release);

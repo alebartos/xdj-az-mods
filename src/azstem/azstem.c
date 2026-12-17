@@ -269,6 +269,7 @@ static __thread int g_tls_deck =
 static _Atomic long g_pbread_tls_set = 0,
                     g_pbread_tls_unset = 0; /* diag: pbread injection routing source */
 #include "stem_fx.c" /* Stem FX: state and press control; rendered by key_shift.c's read hook */
+#include "azm_stems.c" /* AZM mask stems: load + the read hook's engine call */
 #include "key_shift.c"
 
 /* ---- AArch64 inline-hook installer (fail-safe) ----------------------- *
@@ -614,6 +615,12 @@ static void probestat_write(void) {
                 atomic_load_explicit(&g_ts_cap, memory_order_relaxed), tsws,
                 atomic_load_explicit(&g_ts_fill, memory_order_relaxed),
                 (double) (tsws - pS) / AZ_EP147_RATE);
+        for (int d = 0; d < NDECK; d++) {
+            if (!azm_active(d))
+                continue;
+            fprintf(f, "azm%d delay=%ld reads=%ld\n", d, atomic_load_explicit(&g_azm_delay[d], memory_order_relaxed),
+                    atomic_load_explicit(&g_azm_reads[d], memory_order_relaxed));
+        }
         fprintf(f, "evict_calls=%d evict_req=%u\n",
                 atomic_load_explicit(&g_evict_calls, memory_order_relaxed),
                 atomic_load_explicit(&g_evict_req, memory_order_relaxed));

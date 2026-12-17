@@ -1149,6 +1149,9 @@ static int load_stems_ogg(int deck, const char *track, const char *src) {
           folder, track, src ? src : "?", ident ? "this-file" : "unknown", t_folder - t_entry);
     /* Publish a cached envelope before decoding so the waveform is live at once. */
     snprintf(g_env_dir[deck], sizeof g_env_dir[deck], "%s", folder);
+    /* AZM: a stems.azm in the folder replaces the .ogg decode (azm_stems.c) */
+    if (azm_load_folder(deck, folder, src))
+        return 1;
     int env_hit = env_cache_load(deck);
     t_cache = ms_now();
     struct dirent *de; /* reused by the ogg-file scan below */

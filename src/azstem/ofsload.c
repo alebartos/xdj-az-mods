@@ -704,6 +704,70 @@ static int m4a_alac_rate(const char *path) {
     free(moov);
     return rate;
 }
+/* The core rate of an MP4's first AAC track from its AudioSpecificConfig, 0 if none. For HE-AAC
+ * (explicit or implicit SBR) this is the half-rate core that EP147 resamples. */
+static int m4a_aac_core_rate(const char *path) {
+    static const int sfi[13] = {96000, 88200, 64000, 48000, 44100, 32000, 24000,
+                                22050, 16000, 12000, 11025, 8000, 7350};
+    FILE *f = fopen(path, "rbe");
+    if (!f)
+        return 0;
+    size_t mlen = 0;
+    unsigned char *moov = mp4_read_moov(f, &mlen);
+    fclose(f);
+    int rate = 0;
+    for (int t = 0; moov && !rate; t++) {
+        size_t tn, n1, n2, n3, n4, en, esn;
+        const unsigned char *p = mp4_child(moov, mlen, "trak", t, &tn);
+        if (!p)
+            break;
+        if (!(p = mp4_child(p, tn, "mdia", 0, &n1)) || !(p = mp4_child(p, n1, "minf", 0, &n2)) ||
+            !(p = mp4_child(p, n2, "stbl", 0, &n3)) || !(p = mp4_child(p, n3, "stsd", 0, &n4)) ||
+            n4 < 8)
+            continue;
+        const unsigned char *mp4a = mp4_child(p + 8, n4 - 8, "mp4a", 0, &en);
+        if (!mp4a || en < 28)
+            continue;
+        unsigned ver = (mp4a[8] << 8) | mp4a[9];
+        size_t kids = 28 + (ver == 1 ? 16 : ver == 2 ? 36 : 0);
+        if (kids > en)
+            continue;
+        const unsigned char *esds = mp4_child(mp4a + kids, en - kids, "esds", 0, &esn);
+        unsigned char asc[64];
+        unsigned alen = 0;
+        if (!esds || !esds_asc(esds, esn, asc, &alen) || alen < 2)
+            continue;
+        int idx = ((asc[0] & 7) << 1) | (asc[1] >> 7);
+        rate = idx < 13 ? sfi[idx] : 0;
+    }
+    free(moov);
+    return rate;
+}
+
+/* AZM (azm_stems.c): EP147's resampler delay for `src` from its header alone, in samples at
+ * 44.1 kHz. A deck sample index then holds source time index - delay, so the AZM engine is
+ * driven at index - delay. 0 when the rate is 44.1k, unknown or has no verified delay.
+ * AAC uses the ASC's core rate, as ofs_source_head does for HE-AAC. */
+static long azm_src_delay(const char *src, int *rate_out) {
+    int rate = 0;
+    const char *dot = src ? strrchr(src, '.') : NULL;
+    if (!dot)
+        return *rate_out = 0;
+    if (!strcasecmp(dot, ".mp3")) {
+        char vendor[16];
+        long frame, first;
+        mp3_probe(src, &rate, vendor, sizeof vendor, &frame, &first);
+    } else if (!strcasecmp(dot, ".m4a") || !strcasecmp(dot, ".mp4")) {
+        rate = m4a_alac_rate(src);
+        if (!rate)
+            rate = m4a_aac_core_rate(src);
+    } else {
+        rate = lossless_rate(src);
+    }
+    *rate_out = rate;
+    const ofs_cal_t *cal = ofs_cal_for(rate);
+    return cal ? cal->cal44 : 0;
+}
 
 /* Frames decoded so far by every present stem (the gate's own min), ignoring the hold. */
 static long ofs_stems_decoded(int deck) {

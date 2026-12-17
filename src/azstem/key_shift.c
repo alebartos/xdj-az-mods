@@ -915,6 +915,17 @@ static Pos32 pbread_hook(void *self, Float2 *dst, const Pos32 *pos, long long cn
         atomic_store_explicit(&g_evict_pb[mydeck], (uintptr_t) self, memory_order_relaxed);
         unsigned sc = atomic_load_explicit(&dk->ctrl, memory_order_relaxed);
         long nf = dk->stem_frames;
+        if (azm_active(mydeck)) {
+            /* AZM: masks over EP147's own PCM (azm_stems.c). Engaged or not, the engine
+             * decides: all stems on (or disengaged) passes the original, with a crossfade. */
+            if (atomic_load_explicit(&g_enable, memory_order_relaxed)) {
+                long long st;
+                memcpy(&st, pos->b + POS_SAMPLE_OFF, 8);
+                long long nn = cnt < 0 ? 0 : (cnt > (1 << 20) ? (1 << 20) : cnt);
+                azm_inject(mydeck, self, dst, pos, st, nn, sc);
+            }
+            return out;
+        }
         if (atomic_load_explicit(&g_enable, memory_order_relaxed) && (sc & 0x80u) && nf > 0) {
             long long start, endp;
             memcpy(&start, pos->b + POS_SAMPLE_OFF, 8);

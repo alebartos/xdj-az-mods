@@ -87,9 +87,13 @@ $(AZMOD): $(AZMOD_SRCS) $(AZMOD_HDRS) | $(OUT)
 # stb_vorbis.c (public domain / MIT, vendored) is its own translation unit.
 AZSTEM_CFLAGS := $(AZ_UNWIND) -O2 $(AZ_WARN) -fPIC -shared -static-libgcc $(NO_OUTLINE_ATOMICS) -Iazstem -DAZMOD_RELEASE
 AZSTEM_STB_CFLAGS := $(AZ_UNWIND) -O2 -w -fPIC $(NO_OUTLINE_ATOMICS) -Iazstem -fvisibility=hidden
-$(AZSTEM): $(wildcard azstem/*.c azstem/*.h) common/ep147build.h | $(OUT)
+$(AZSTEM): $(wildcard azstem/*.c azstem/*.h azstem/azm/*.c azstem/azm/*.h) common/ep147build.h | $(OUT)
 	$(CC) $(AZSTEM_STB_CFLAGS) -c -o $(OUT)/stb_vorbis.o azstem/stb_vorbis.c
-	$(CC) $(AZSTEM_CFLAGS) -o $@.full azstem/azstem.c $(OUT)/stb_vorbis.o -lm -ldl -lpthread
+	$(CC) $(AZSTEM_STB_CFLAGS) -std=gnu11 -Iazstem/azm -c -o $(OUT)/azm.o azstem/azm/azm.c
+	$(CC) $(AZSTEM_STB_CFLAGS) -Iazstem/azm -c -o $(OUT)/LzmaDec.o azstem/azm/LzmaDec.c
+	$(CC) $(AZSTEM_STB_CFLAGS) -Iazstem/azm -c -o $(OUT)/pffft.o azstem/azm/pffft.c
+	$(CC) $(AZSTEM_STB_CFLAGS) -Iazstem/azm -c -o $(OUT)/pffft_common.o azstem/azm/pffft_common.c
+	$(CC) $(AZSTEM_CFLAGS) -o $@.full azstem/azstem.c $(OUT)/stb_vorbis.o $(OUT)/azm.o $(OUT)/LzmaDec.o $(OUT)/pffft.o $(OUT)/pffft_common.o -lm -ldl -lpthread
 	$(call az_strip,$@)
 	@echo "Built: $@"
 

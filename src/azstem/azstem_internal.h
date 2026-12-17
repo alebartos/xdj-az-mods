@@ -61,6 +61,9 @@ static inline void stem_gains(int deck, float *sg);
 static inline int stems_play_original(const deck_stems *dk, unsigned em, const float *sg);
 
 static void free_stems(int d);
+/* AZM stems (azm_stems.c) */
+static void azm_drop(int d);
+static int azm_load_folder(int deck, const char *folder, const char *src);
 
 static void load_stems_f32(int d);
 
