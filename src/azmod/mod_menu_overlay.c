@@ -2697,7 +2697,7 @@ static void ov_strip_visibility(int *side1, int *side2) {
     /* Stem FX = FX: row 2 is EP147's own FX tiles, so the lanes window is not mapped
      * (azmod_native_lanes_drawn draws no lanes then either; a mapped window would paint its
      * ground over the tiles). */
-    int lanes = az_get(AZF_STEM_FX) != 1;
+    int lanes = az_get(AZF_STEM_FX) != 1 && azmod_stem_lanes; /* azmod-stemlanes.off: same */
     *side1 = d1base ? (azmod_stem_native ? (lanes ? 2 : 0) : 1) : 0;
     *side2 = d2base ? (azmod_stem_native ? (lanes ? 2 : 0) : 1) : 0;
 }
