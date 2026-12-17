@@ -15,7 +15,12 @@
 #define AZM_MAX_BYTES (64L << 20)
 #define AZM_POS_SAMPLE_OFF 0x18 /* Position field: source sample index (as key_shift.c) */
 
-static azm_engine *g_azm_eng[NDECK];
+/* Engines per deck: EP147 can read one deck from two threads at once (seen in loops, two
+ * streams ~0.1 s apart); an engine's buffers are not shareable, so each call takes a free one. */
+#define AZM_NENG 2
+static azm_engine *g_azm_eng[NDECK][AZM_NENG];
+static _Atomic int g_azm_lock[NDECK][AZM_NENG];
+static _Atomic long g_azm_conc[NDECK], g_azm_skip[NDECK]; /* engine 0 busy / all busy (original kept) */
 static _Atomic(azm_track *) g_azm_trk[NDECK];
 static _Atomic int g_azm_busy[NDECK]; /* audio threads inside azm_engine_process */
 static _Atomic long g_azm_reads[NDECK];
@@ -50,8 +55,9 @@ static void azm_drop(int d) {
     azm_track *t = atomic_exchange_explicit(&g_azm_trk[d], NULL, memory_order_acq_rel);
     if (!t)
         return;
-    if (g_azm_eng[d])
-        azm_engine_set_track(g_azm_eng[d], NULL);
+    for (int k = 0; k < AZM_NENG; k++)
+        if (g_azm_eng[d][k])
+            azm_engine_set_track(g_azm_eng[d][k], NULL);
     for (int i = 0; i < 2000 && atomic_load_explicit(&g_azm_busy[d], memory_order_acquire); i++)
         usleep(1000);
     if (atomic_load_explicit(&g_azm_busy[d], memory_order_acquire)) {
@@ -125,11 +131,12 @@ static int azm_load_folder(int deck, const char *folder, const char *src) {
         logln("azm: '%s' rejected (%s): AZ-MODS stems or the original play", path, err);
         return 0;
     }
-    if (!g_azm_eng[deck] && !(g_azm_eng[deck] = azm_engine_new())) {
-        azm_track_free(t);
-        logln("azm: d%d engine allocation failed", deck);
-        return 0;
-    }
+    for (int k = 0; k < AZM_NENG; k++)
+        if (!g_azm_eng[deck][k] && !(g_azm_eng[deck][k] = azm_engine_new())) {
+            azm_track_free(t);
+            logln("azm: d%d engine allocation failed", deck);
+            return 0;
+        }
     free_stems(deck); /* drops any previous AZ-MODS stems and AZM track (azm_drop) */
     /* the stem lanes azmod draws: precomputed in the file, no decode needed */
     uint32_t nb = 0;
@@ -155,7 +162,8 @@ static int azm_load_folder(int deck, const char *folder, const char *src) {
     int srate = 0;
     long delay = azm_src_delay(src, &srate);
     atomic_store_explicit(&g_azm_delay[deck], delay, memory_order_relaxed);
-    azm_engine_set_track(g_azm_eng[deck], t);
+    for (int k = 0; k < AZM_NENG; k++)
+        azm_engine_set_track(g_azm_eng[deck][k], t);
     atomic_store_explicit(&g_azm_trk[deck], t, memory_order_release);
     deck_stems *dk = &g_dk[deck];
     atomic_store_explicit(&dk->stem_off, 0, memory_order_relaxed); /* offset is in the file */
@@ -196,9 +204,18 @@ static int azm_read_orig(void *ctx, int64_t p, int64_t n, float *dst) {
  * inst, bass, drums: the same order as AZM_VOCALS..AZM_DRUMS). */
 static void azm_inject(int deck, void *self, Float2 *dst, const Pos32 *pos, long long start, long long n,
                        unsigned sc) {
-    azm_engine *e = g_azm_eng[deck];
-    if (!e || n <= 0)
+    if (!g_azm_eng[deck][0] || n <= 0)
         return;
+    int ek = 0;
+    while (ek < AZM_NENG && atomic_exchange_explicit(&g_azm_lock[deck][ek], 1, memory_order_acquire))
+        ek++;
+    if (ek)
+        atomic_fetch_add_explicit(&g_azm_conc[deck], 1, memory_order_relaxed);
+    if (ek == AZM_NENG) {
+        atomic_fetch_add_explicit(&g_azm_skip[deck], 1, memory_order_relaxed);
+        return; /* every engine in use by another reader: this block plays the original */
+    }
+    azm_engine *e = g_azm_eng[deck][ek];
     atomic_fetch_add_explicit(&g_azm_busy[deck], 1, memory_order_acq_rel);
     if (atomic_load_explicit(&g_azm_trk[deck], memory_order_acquire)) {
         float sg[NSTEM], g[NSTEM];
@@ -223,4 +240,5 @@ static void azm_inject(int deck, void *self, Float2 *dst, const Pos32 *pos, long
             atomic_store_explicit(&g_azm_lasttid[deck], (long) syscall(SYS_gettid), memory_order_relaxed);
     }
     atomic_fetch_sub_explicit(&g_azm_busy[deck], 1, memory_order_acq_rel);
+    atomic_store_explicit(&g_azm_lock[deck][ek], 0, memory_order_release);
 }

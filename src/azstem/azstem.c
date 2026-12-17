@@ -627,6 +627,9 @@ static void probestat_write(void) {
                     atomic_load_explicit(&g_azm_big[d], memory_order_relaxed),
                     atomic_load_explicit(&g_azm_slowtid[d], memory_order_relaxed),
                     atomic_load_explicit(&g_azm_lasttid[d], memory_order_relaxed));
+            fprintf(f, "azmeng%d conc=%ld skip=%ld\n", d,
+                    atomic_load_explicit(&g_azm_conc[d], memory_order_relaxed),
+                    atomic_load_explicit(&g_azm_skip[d], memory_order_relaxed));
         }
         fprintf(f, "evict_calls=%d evict_req=%u\n",
                 atomic_load_explicit(&g_evict_calls, memory_order_relaxed),
