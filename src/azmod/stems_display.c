@@ -311,6 +311,7 @@ static volatile int g_wave_forcestems = 0; /* driven by the STEMS master toggle 
  * suppressed at the same time (menu_composite.c), so there is no overlay window whose late
  * mapping could let native captions flash through. */
 volatile int azmod_stem_native = 0;       /* default on; azmod-stemnative.off, read at init */
+volatile int azmod_stem_lanes = 1;        /* row-2 mini lanes; azmod-stemlanes.off, read at init */
 static void stemref_hook(long w);         /* fwd: refresh through the forge */
 static void (*g_orig_stemref)(long);
 static void (*g_orig_stemref_fwd)(long);  /* set once the hook is installed */

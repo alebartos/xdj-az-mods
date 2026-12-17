@@ -39,6 +39,9 @@ extern int azmod_wave_zoom(int deck, double *ppc, double *phcol, double *ncol, d
 
 /* Native stems tiles are up: suppress our overlay strips (defined in azmod.c). */
 extern volatile int azmod_stem_native;
+/* 0 = no row-2 mini stem lanes in native mode (azmod-stemlanes.off): they are drawn over the
+ * framebuffer and would cover EP147's popups (EJECT, ...). */
+extern volatile int azmod_stem_lanes;
 
 /* Are the row-2 native mini stem lanes (with their playhead) drawn for this deck
  * right now? The one predicate for them: azmod_composite draws on it and the

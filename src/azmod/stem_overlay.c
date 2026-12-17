@@ -710,7 +710,7 @@ static void draw_stem_grid(azmod_state *s, const azmod_fb *fb, int deck) {
 bool azmod_native_lanes_drawn(const azmod_state *s, int d) {
     if (d < 0 || d >= AZMOD_STEM_DECKS)
         return false;
-    if (s->mode != AZ_CLOSED)
+    if (s->mode != AZ_CLOSED || !azmod_stem_lanes)
         return false;
     /* Stem FX = FX: tiles 5-8 are Stem FX pads and keep EP147's own FX art. */
     return s->waveform_visible && azmod_stems_engine(s) && azmod_stem_native && !s->four_deck &&

@@ -603,6 +603,7 @@ static void install_static_hooks(void) {
      * stem colors go through the ioctl override, driven by the stems-engaged state.
      * Production features default ON; each has an *.off opt-out for the emulator and debugging. */
     azmod_stem_native = (access("/home/root/settings/azmod-stemnative.off", F_OK) != 0);
+    azmod_stem_lanes = (access("/home/root/settings/azmod-stemlanes.off", F_OK) != 0);
     g_attzero = (AZ_PROBE_ON("/home/root/settings/azmod-attzero.on"));
     if (access("/home/root/settings/azmod-srcrow.off", F_OK) != 0)
         install_srcrow_hook(); /* the MOD MENU row: default ON */
