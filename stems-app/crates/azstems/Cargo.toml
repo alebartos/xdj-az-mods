@@ -16,6 +16,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 crc32fast = "1"
 libc = "0.2"
+# SHA-256 of the audio file: key of the stems archive
+sha2 = "0.10"
 # Finestra nativa (come Stemd.app). Niente "persistence": l'app non scrive nel disco interno.
 eframe = { version = "0.35.0", default-features = false, features = ["glow", "default_fonts"] }
 

@@ -291,6 +291,8 @@ struct App {
     collapsed: HashSet<i64>,
     sel: HashSet<i64>,
     jobs: Vec<Map<String, Value>>,
+    /// set nell'archivio degli stem
+    archived: i64,
     log: Vec<String>,
     last_poll: Instant,
     last_done: f64,
@@ -344,7 +346,7 @@ impl App {
             cfg, q, worker_err,
             usbs: Vec::new(), usb: None, last_scan: long_ago,
             lib: None, loading: None, lib_err: None, cur: None, collapsed: HashSet::new(), sel: HashSet::new(),
-            jobs: Vec::new(), log: Vec::new(), last_poll: long_ago, last_done: 0.0,
+            jobs: Vec::new(), archived: 0, log: Vec::new(), last_poll: long_ago, last_done: 0.0,
             settings_open: false, s_mode: String::new(), s_confirm: String::new(), s_err: None,
             confirm_redo: false, notice: None, profile_now, real_now, demo_paused: None,
             export: None, export_confirm: String::new(),
@@ -409,6 +411,7 @@ impl App {
         if self.last_poll.elapsed() > Duration::from_millis(2000) {
             self.last_poll = Instant::now();
             self.jobs = q.list().unwrap_or_default();
+            self.archived = q.archive_count();
             self.log = q.read_log(60);
             let newest = self
                 .jobs
@@ -1127,7 +1130,8 @@ impl App {
             };
             ui.label(RichText::new(where_).size(11.0).color(pal::FAINT));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(RichText::new(format!("{} · AZM v1 · app {}", profile(&self.cfg).desc, env!("CARGO_PKG_VERSION"))).size(11.0).color(pal::FAINT));
+                ui.label(RichText::new(trf!("{} · archivio {} set · AZM v1 · app {}", "{} · archive {} sets · AZM v1 · app {}", profile(&self.cfg).desc, self.archived, env!("CARGO_PKG_VERSION"))).size(11.0).color(pal::FAINT))
+                    .on_hover_text(tr!("Stem già fatti: una traccia con lo stesso file (anche su un'altra chiavetta) li riusa senza separare di nuovo", "Stems already made: a track with the same file (even on another stick) reuses them without separating again"));
             });
         });
     }

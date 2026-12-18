@@ -25,7 +25,43 @@ use crate::stick;
 const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS jobs(
  id INTEGER PRIMARY KEY, stick TEXT, stick_name TEXT, track_rel TEXT, key TEXT, title TEXT,
  duration REAL, engine TEXT, state TEXT, message TEXT, created REAL, updated REAL,
- out_path TEXT, kb REAL, residual_db REAL, offset INTEGER, force INTEGER DEFAULT 0)";
+ out_path TEXT, kb REAL, residual_db REAL, offset INTEGER, force INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS archive(
+ file TEXT PRIMARY KEY, sha256 TEXT UNIQUE, fp TEXT, size INTEGER, name TEXT, engine TEXT, created TEXT,
+ kb REAL, added REAL);
+CREATE INDEX IF NOT EXISTS archive_fp ON archive(fp)";
+
+/// SHA-256 dell'intero file, in esadecimale.
+pub fn sha256_file(path: &Path) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut f = fs::File::open(path).with_context(|| trf!("apertura {}", "opening {}", path.display()))?;
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let k = f.read(&mut buf)?;
+        if k == 0 {
+            break;
+        }
+        h.update(&buf[..k]);
+    }
+    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Impronta e lunghezza scritte nell'header di un stems.azm (magic, versione 1), se valido.
+fn azm_header_fp(data: &[u8]) -> Option<u64> {
+    (data.len() >= 64 && data[..8] == *b"AZMASK\0\x01").then(|| u64::from_le_bytes(data[32..40].try_into().unwrap()))
+}
+
+/// `engine` e `created` dalla sezione META di un stems.azm.
+fn azm_meta(data: &[u8]) -> (String, String) {
+    let meta = azm::container::read_sections(data)
+        .ok()
+        .and_then(|v| v.into_iter().find(|(t, _)| t == b"META").map(|(_, d)| String::from_utf8_lossy(&d).into_owned()))
+        .unwrap_or_default();
+    let get = |k: &str| meta.lines().find_map(|l| l.strip_prefix(k).and_then(|r| r.strip_prefix('='))).unwrap_or("").to_owned();
+    (get("engine"), get("created"))
+}
 
 pub const KB_PER_MIN: f64 = 330.0;
 /// Profilo di separazione: (nome nel campo `engine` della coda, descrizione, modello).
@@ -144,6 +180,7 @@ impl Queue {
             bail!(trf!("un'altra istanza dell'app sta già lavorando su {}", "another instance of the app is already working on {}", q.dir.display()));
         }
         q._lock = Some(Arc::new(f));
+        q.archive_seed();
         PAUSED.store(q.cfg.load().get("paused").and_then(Value::as_bool).unwrap_or(false), Ordering::SeqCst);
         q.db.lock().unwrap().execute(
             "UPDATE jobs SET state='queued', message=? WHERE state IN ('working','waiting')",
@@ -393,6 +430,28 @@ impl Queue {
             worker.model = prof.model.into();
         }
         let t0 = Instant::now();
+        let src = Path::new(&stick_p).join(rel.trim_start_matches('/'));
+        let force = job.get("force").and_then(Value::as_i64).unwrap_or(0) != 0;
+        let mut src_sha = None;
+        if !force && src.is_file() {
+            let fp = azm::fingerprint(&src)?;
+            let sha = sha256_file(&src)?;
+            src_sha = Some(sha.clone());
+            if let Some((data, engine, created)) = self.archive_get(&sha, fp) {
+                let out = self.write_out(&stick_p, &name, &rel, &src, &data, fp)?;
+                let day = created.get(..10).unwrap_or("");
+                self.set(id, &[
+                    ("state", "done".into()),
+                    ("out_path", out.to_string_lossy().into_owned().into()),
+                    ("kb", (data.len() as f64 / 1024.0).into()),
+                    ("offset", 0.into()),
+                    ("engine", engine.clone().into()),
+                    ("message", trf!("dall'archivio in {:.1} s (fatto il {day})", "from the archive in {:.1} s (made on {day})", t0.elapsed().as_secs_f64()).into()),
+                ])?;
+                self.log(&trf!("job {id} {key}: dall'archivio ({engine}, {day}) -> {}", "job {id} {key}: from the archive ({engine}, {day}) -> {}", out.display()));
+                return Ok(());
+            }
+        }
         let track = self.copy_track(id, &stick_p, &rel)?;
         let deck = azsep::deck_decode(&track, Some(44_100))?;
         let n = deck.len() / 2;
@@ -406,17 +465,15 @@ impl Queue {
         })) - db_level(deck.iter().map(|&v| f64::from(v)));
         drop(sep);
 
-        if !Path::new(&stick_p).is_dir() {
-            bail!(tr!("chiavetta scollegata", "stick disconnected"));
-        }
-        let root = self.target_root(&stick_p, &name);
-        fs::create_dir_all(&root)?;
-        if !self.cfg.real_mode() && !root.join(".mirror").exists() {
-            fs::write(root.join(".mirror"), format!("{stick_p}\n"))?;
-        }
-        let _ = stick::cleanup_staging(&root);
         let fp = azm::fingerprint(&track)?;
-        let out = stick::write_set(&root, &rel, &track, &data, fp)?;
+        let out = self.write_out(&stick_p, &name, &rel, &track, &data, fp)?;
+        let sha = match src_sha {
+            Some(s) => Ok(s),
+            None => sha256_file(&track), // Rifai: la copia di lavoro è lo stesso file
+        };
+        if let Err(e) = sha.and_then(|sha| self.archive_put(Some(&sha), fp, &data, &key, prof.desc)) {
+            self.log(&trf!("archivio: {e:#}", "archive: {e:#}"));
+        }
         let _ = fs::remove_dir_all(self.tmp(id));
 
         let dur = n as f64 / 44_100.0;
@@ -446,8 +503,166 @@ impl Queue {
         ));
         Ok(())
     }
+
+    /// Scrive il set sulla chiavetta (o sul suo specchio in modalità prova).
+    fn write_out(&self, stick_p: &str, name: &str, rel: &str, track: &Path, data: &[u8], fp: u64) -> Result<PathBuf> {
+        if !Path::new(stick_p).is_dir() {
+            bail!(tr!("chiavetta scollegata", "stick disconnected"));
+        }
+        let root = self.target_root(stick_p, name);
+        fs::create_dir_all(&root)?;
+        if !self.cfg.real_mode() && !root.join(".mirror").exists() {
+            fs::write(root.join(".mirror"), format!("{stick_p}\n"))?;
+        }
+        let _ = stick::cleanup_staging(&root);
+        stick::write_set(&root, rel, track, data, fp)
+    }
+
+    // ------------------------------------------------------------ archivio degli stem
+    // Ogni stems.azm fatto resta in <data>/archive/<impronta>.azm, indicizzato nella tabella
+    // `archive` di queue.db. Una traccia con la stessa impronta (stesso file, anche su un'altra
+    // chiavetta) riusa il set senza separare di nuovo. Rifai (force) salta l'archivio e lo aggiorna.
+
+    fn archive_dir(&self) -> PathBuf {
+        self.dir.join("archive")
+    }
+
+    /// Il set archiviato per il file con SHA-256 `sha` (e impronta del deck `fp`): (dati, motore,
+    /// data). Cerca per SHA-256; i set caricati senza SHA-256 (fatti prima dell'archivio) si
+    /// trovano per impronta e ricevono lo SHA-256 al primo uso. Il file deve esserci e il suo
+    /// header deve portare la stessa impronta.
+    pub fn archive_get(&self, sha: &str, fp: u64) -> Option<(Vec<u8>, String, String)> {
+        let fpk = format!("{fp:016x}");
+        let row = |sql: &str, k: &str| -> Option<(String, String, String)> {
+            self.db.lock().unwrap().query_row(sql, [k], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).ok()
+        };
+        let (file, engine, created, legacy) =
+            match row("SELECT file, engine, created FROM archive WHERE sha256=?", sha) {
+                Some((f, e, c)) => (f, e, c, false),
+                None => {
+                    let (f, e, c) = row("SELECT file, engine, created FROM archive WHERE fp=? AND sha256 IS NULL", &fpk)?;
+                    (f, e, c, true)
+                }
+            };
+        let data = fs::read(self.archive_dir().join(&file)).ok()?;
+        if azm_header_fp(&data) != Some(fp) {
+            return None;
+        }
+        if legacy {
+            let _ = self.db.lock().unwrap().execute("UPDATE archive SET sha256=? WHERE file=?", params![sha, file]);
+        }
+        Some((data, engine, created))
+    }
+
+    /// Archivia un set. `sha`: SHA-256 del file audio (None = sconosciuto, solo impronta del deck).
+    pub fn archive_put(&self, sha: Option<&str>, fp: u64, data: &[u8], name: &str, engine: &str) -> Result<()> {
+        let fpk = format!("{fp:016x}");
+        let file = match sha {
+            Some(s) => format!("{s}.azm"),
+            None => format!("fp-{fpk}.azm"),
+        };
+        let dir = self.archive_dir();
+        fs::create_dir_all(&dir)?;
+        let tmp = dir.join(format!("{file}.tmp"));
+        fs::write(&tmp, data)?;
+        fs::rename(&tmp, dir.join(&file))?;
+        let (meta_engine, created) = azm_meta(data);
+        let engine = if meta_engine.is_empty() { engine.to_owned() } else { meta_engine };
+        let c = self.db.lock().unwrap();
+        if let Some(s) = sha {
+            // set precedenti dello stesso file (anche quelli senza SHA-256): sostituiti da questo
+            let old: Vec<String> = c
+                .prepare("SELECT file FROM archive WHERE ((fp=? AND sha256 IS NULL) OR sha256=?) AND file!=?")?
+                .query_map(params![fpk, s, file], |r| r.get(0))?
+                .flatten()
+                .collect();
+            for f in old {
+                c.execute("DELETE FROM archive WHERE file=?", [&f])?;
+                let _ = fs::remove_file(dir.join(&f));
+            }
+        }
+        c.execute(
+            "INSERT OR REPLACE INTO archive(file, sha256, fp, size, name, engine, created, kb, added) VALUES (?,?,?,?,?,?,?,?,?)",
+            params![file, sha, fpk, data.len() as i64, name, engine, created, data.len() as f64 / 1024.0, now()],
+        )?;
+        Ok(())
+    }
+
+    /// Numero di set nell'archivio.
+    pub fn archive_count(&self) -> i64 {
+        self.db.lock().unwrap().query_row("SELECT count(*) FROM archive", [], |r| r.get(0)).unwrap_or(0)
+    }
+
+    /// Prima apertura: mette nell'archivio i set già fatti in modalità prova
+    /// (`<data>/test-sticks/*/STEMS/*/stems.azm`). Una volta sola (file `archive/.seeded`).
+    fn archive_seed(&self) {
+        let mark = self.archive_dir().join(".seeded");
+        if mark.exists() {
+            return;
+        }
+        let mut added = 0;
+        for stick in fs::read_dir(self.dir.join("test-sticks")).into_iter().flatten().flatten() {
+            let Some(stems) = crate::library::stems_dir(&stick.path()) else { continue };
+            for set in fs::read_dir(stems).into_iter().flatten().flatten() {
+                let Ok(data) = fs::read(set.path().join(stick::AZM_NAME)) else { continue };
+                let Some(fp) = azm_header_fp(&data) else { continue };
+                let known: bool = self
+                    .db
+                    .lock()
+                    .unwrap()
+                    .query_row("SELECT count(*) FROM archive WHERE fp=?", [format!("{fp:016x}")], |r| r.get::<_, i64>(0))
+                    .map(|n| n > 0)
+                    .unwrap_or(false);
+                if known {
+                    continue;
+                }
+                let name = set.file_name().to_string_lossy().into_owned();
+                if self.archive_put(None, fp, &data, &name, "").is_ok() {
+                    added += 1;
+                }
+            }
+        }
+        let _ = fs::create_dir_all(self.archive_dir()).and_then(|_| fs::write(&mark, b""));
+        self.log(&trf!("archivio: aggiunti {added} set già fatti (totale {})", "archive: added {added} existing sets (total {})", self.archive_count()));
+    }
 }
 
 pub fn estimate_kb(length_s: impl Iterator<Item = f64>) -> f64 {
     length_s.map(|l| l.max(0.0)).sum::<f64>() / 60.0 * KB_PER_MIN
+}
+
+#[cfg(test)]
+mod archive_tests {
+    use super::*;
+
+    fn fake_azm(fp: u64, tag: u8) -> Vec<u8> {
+        let mut d = vec![0u8; 80];
+        d[..8].copy_from_slice(b"AZMASK\0\x01");
+        d[32..40].copy_from_slice(&fp.to_le_bytes());
+        d[79] = tag;
+        d
+    }
+
+    #[test]
+    fn sha_fp_and_legacy_sets() {
+        let dir = crate::config::project_dir().join("target/test-tmp").join(format!("archive-{}", crate::rand_hex(4)));
+        fs::create_dir_all(dir.join("logs")).unwrap();
+        let q = Queue::open(Config::new(Some(&dir))).unwrap();
+        // SHA-256 of "abc"
+        fs::write(dir.join("abc"), b"abc").unwrap();
+        assert_eq!(sha256_file(&dir.join("abc")).unwrap(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+
+        // a set loaded without SHA-256 is found by fingerprint once, then gets the SHA
+        q.archive_put(None, 7, &fake_azm(7, 1), "old", "fast").unwrap();
+        assert_eq!(q.archive_get("aa", 7).unwrap().0, fake_azm(7, 1));
+        assert!(q.archive_get("bb", 7).is_none(), "same fingerprint, other file: no match once the SHA is known");
+        assert!(q.archive_get("aa", 8).is_none(), "header fingerprint must match");
+
+        // a new set for the same file replaces it
+        q.archive_put(Some("aa"), 7, &fake_azm(7, 2), "new", "quality").unwrap();
+        assert_eq!(q.archive_get("aa", 7).unwrap().0, fake_azm(7, 2));
+        assert_eq!(q.archive_count(), 1);
+        assert!(!dir.join("archive/fp-0000000000000007.azm").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }

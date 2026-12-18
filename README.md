@@ -79,6 +79,9 @@ the tracks on your rekordbox USB stick.
 - **Test mode** by default: sets go to a mirror folder on the Mac. **Copy to stick** then copies
   them (only new or changed sets, atomic writes), and can also install the deck module set
   (`MODS/`), keeping your SSH key and settings and backing up the old set.
+- **Stems archive**: every `stems.azm` it makes is kept on the Mac, indexed by the SHA-256
+  of the audio file. The same file on another stick reuses it instantly (no separation);
+  **Redo** separates again and replaces it.
 - Stop / Continue at any time; the queue survives restarts.
 - Interface in English or Italian: **ITA / ENG** switch at the top of the window
   (command line: `--lang en|it`).
