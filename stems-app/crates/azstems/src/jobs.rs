@@ -28,14 +28,14 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS jobs(
  out_path TEXT, kb REAL, residual_db REAL, offset INTEGER, force INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS archive(
  file TEXT PRIMARY KEY, sha256 TEXT UNIQUE, fp TEXT, size INTEGER, name TEXT, engine TEXT, created TEXT,
- kb REAL, added REAL);
+ kb REAL, added REAL, keep INTEGER DEFAULT 0);
 CREATE INDEX IF NOT EXISTS archive_fp ON archive(fp);
 CREATE TABLE IF NOT EXISTS archive_link(
  file TEXT, stick TEXT, track_rel TEXT, size INTEGER, misses INTEGER DEFAULT 0, PRIMARY KEY(file, stick));
 CREATE TABLE IF NOT EXISTS archive_stick(stick TEXT PRIMARY KEY, name TEXT, visits INTEGER, last REAL)";
 
 /// Collegamenti di fila in cui una canzone manca da una chiavetta che l'aveva: raggiunto su
-/// tutte le chiavette che l'hanno avuta, il set esce dall'archivio.
+/// tutte le chiavette che l'hanno avuta, il set viene proposto per l'eliminazione (pagina Archivio).
 pub const ARCHIVE_MISSES: i64 = 5;
 
 /// Identità di una chiavetta: l'UUID del volume (due chiavette possono avere lo stesso nome),
@@ -69,6 +69,16 @@ pub fn stick_id(root: &Path) -> String {
 }
 
 /// Una traccia della libreria di una chiavetta, per [`Queue::archive_visit`].
+/// Un set proposto per l'eliminazione: canzone assente da tutte le chiavette che l'hanno avuta.
+#[derive(Debug, Clone)]
+pub struct UnusedSet {
+    pub file: String,
+    pub name: String,
+    pub kb: f64,
+    /// nomi delle chiavette che l'hanno avuta
+    pub sticks: String,
+}
+
 pub struct SeenTrack {
     /// relativo alla chiavetta, con o senza `/` iniziale
     pub rel: String,
@@ -204,6 +214,14 @@ impl Queue {
             .any(|n| n == "exported");
         if !has_exported {
             c.execute_batch("ALTER TABLE jobs ADD COLUMN exported REAL")?;
+        }
+        let has_keep = c
+            .prepare("PRAGMA table_info(archive)")?
+            .query_map([], |r| r.get::<_, String>(1))?
+            .flatten()
+            .any(|n| n == "keep");
+        if !has_keep {
+            c.execute_batch("ALTER TABLE archive ADD COLUMN keep INTEGER DEFAULT 0")?;
         }
         c.busy_timeout(Duration::from_secs(5))?;
         Ok(Self {
@@ -653,9 +671,10 @@ impl Queue {
 
     /// Un collegamento della chiavetta `root` (da chiamare una volta per collegamento, con la sua
     /// libreria). Collega all'archivio le tracce che hanno già un set sulla chiavetta o nel suo
-    /// specchio di prova `mirror` (impronta da source.json), segna presenti/assenti le tracce già
-    /// collegate e toglie dall'archivio i set assenti da [`ARCHIVE_MISSES`] collegamenti di fila
-    /// su tutte le chiavette che li hanno avuti. Ritorna (collegati ora, tolti).
+    /// specchio di prova `mirror` (impronta da source.json) e segna presenti/assenti le tracce già
+    /// collegate. Non cancella niente: i set assenti da [`ARCHIVE_MISSES`] collegamenti di fila su
+    /// tutte le chiavette che li hanno avuti vanno in [`Queue::archive_unused`], e l'utente decide.
+    /// Ritorna (collegati ora, set proposti per l'eliminazione).
     pub fn archive_visit(&self, root: &Path, mirror: &Path, tracks: &[SeenTrack]) -> Result<(usize, usize)> {
         let sid = stick_id(root);
         let name = root.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -709,24 +728,61 @@ impl Queue {
                 params![sid, rel, size, fp],
             )?;
         }
-        // via dall'archivio: collegato ad almeno una chiavetta e assente da tutte
-        let gone: Vec<String> = tx
-            .prepare(
-                "SELECT file FROM archive_link GROUP BY file HAVING min(misses) >= ?",
-            )?
-            .query_map([ARCHIVE_MISSES], |r| r.get(0))?
-            .flatten()
-            .collect();
-        for f in &gone {
+        tx.commit()?;
+        drop(c);
+        Ok((linked, self.archive_unused().len()))
+    }
+
+    /// Set proposti per l'eliminazione (non tenuti dall'utente), dal più grande.
+    pub fn archive_unused(&self) -> Vec<UnusedSet> {
+        let c = self.db.lock().unwrap();
+        let Ok(mut st) = c.prepare(
+            "SELECT a.file, a.name, a.kb, group_concat(DISTINCT coalesce(s.name, l.stick))
+             FROM archive a JOIN archive_link l ON l.file = a.file LEFT JOIN archive_stick s ON s.stick = l.stick
+             WHERE coalesce(a.keep, 0) = 0 GROUP BY a.file HAVING min(l.misses) >= ? ORDER BY a.kb DESC",
+        ) else {
+            return Vec::new();
+        };
+        st.query_map([ARCHIVE_MISSES], |r| {
+            Ok(UnusedSet { file: r.get(0)?, name: r.get(1)?, kb: r.get(2)?, sticks: r.get::<_, Option<String>>(3)?.unwrap_or_default() })
+        })
+        .map(|it| it.flatten().collect())
+        .unwrap_or_default()
+    }
+
+    /// Elimina dall'archivio i set `files` (scelta dell'utente).
+    pub fn archive_remove(&self, files: &[String]) -> Result<usize> {
+        let mut c = self.db.lock().unwrap();
+        let tx = c.transaction()?;
+        for f in files {
             tx.execute("DELETE FROM archive_link WHERE file=?", [f])?;
             tx.execute("DELETE FROM archive WHERE file=?", [f])?;
         }
         tx.commit()?;
         drop(c);
-        for f in &gone {
+        for f in files {
             let _ = fs::remove_file(self.archive_dir().join(f));
         }
-        Ok((linked, gone.len()))
+        self.log(&trf!("archivio: eliminati {} set non più usati", "archive: deleted {} sets no longer used", files.len()));
+        Ok(files.len())
+    }
+
+    /// Tiene i set `files`: non vengono più proposti per l'eliminazione.
+    pub fn archive_keep(&self, files: &[String]) -> Result<()> {
+        let c = self.db.lock().unwrap();
+        for f in files {
+            c.execute("UPDATE archive SET keep=1 WHERE file=?", [f])?;
+        }
+        Ok(())
+    }
+
+    /// Set e KB nell'archivio.
+    pub fn archive_size(&self) -> (i64, f64) {
+        self.db
+            .lock()
+            .unwrap()
+            .query_row("SELECT count(*), coalesce(sum(kb), 0) FROM archive", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap_or((0, 0.0))
     }
 
     /// Numero di set nell'archivio.
@@ -826,7 +882,7 @@ mod visit_tests {
     }
 
     #[test]
-    fn removed_only_when_missing_from_every_stick() {
+    fn proposed_only_when_missing_from_every_stick() {
         let dir = crate::config::project_dir().join("target/test-tmp").join(format!("visit-{}", crate::rand_hex(4)));
         fs::create_dir_all(dir.join("logs")).unwrap();
         let q = Queue::open(Config::new(Some(&dir))).unwrap();
@@ -840,25 +896,28 @@ mod visit_tests {
         let t = |rel: &str, size: i64, folder: &str| SeenTrack { rel: format!("/{rel}"), size, folder: Some(folder.into()) };
         assert_eq!(q.archive_visit(&a, &a, &[t("Contents/song1.mp3", 100, "song1"), t("Contents/song2.mp3", 200, "song2")]).unwrap(), (2, 0));
         assert_eq!(q.archive_visit(&b, &b, &[t("Contents/song1.mp3", 100, "song1")]).unwrap(), (1, 0));
-        // both songs deleted from A; B still has song1
+        // both songs deleted from A; B still has song1: only song2 is proposed, nothing is deleted
         for k in 1..=ARCHIVE_MISSES {
-            let (_, gone) = q.archive_visit(&a, &a, &[]).unwrap();
-            assert_eq!(gone, usize::from(k == ARCHIVE_MISSES), "visit {k}");
+            let (_, unused) = q.archive_visit(&a, &a, &[]).unwrap();
+            assert_eq!(unused, usize::from(k == ARCHIVE_MISSES), "visit {k}");
         }
-        assert!(q.archive_get("s2", 2).is_none(), "song2: gone from its only stick");
-        assert!(q.archive_get("s1", 1).is_some(), "song1: still on B");
-        // B loses it too
+        let un = q.archive_unused();
+        assert_eq!(un.len(), 1);
+        assert_eq!(un[0].name, "song2");
+        assert_eq!(un[0].sticks, "STICK_A");
+        assert!(q.archive_get("s2", 2).is_some(), "proposed, not deleted");
+        // B loses song1 too; the user keeps it and deletes song2
         for _ in 0..ARCHIVE_MISSES {
             q.archive_visit(&b, &b, &[]).unwrap();
         }
-        assert!(q.archive_get("s1", 1).is_none());
-        assert!(!dir.join("archive/s1.azm").exists());
-        // a set never seen on a stick stays
-        q.archive_put(Some("s3"), 3, &fake_azm(3), "song3", "fast").unwrap();
-        for _ in 0..ARCHIVE_MISSES {
-            q.archive_visit(&a, &a, &[]).unwrap();
-        }
-        assert!(q.archive_get("s3", 3).is_some());
+        assert_eq!(q.archive_unused().len(), 2);
+        q.archive_keep(&["s1.azm".into()]).unwrap();
+        q.archive_remove(&["s2.azm".into()]).unwrap();
+        assert!(q.archive_unused().is_empty());
+        assert!(q.archive_get("s1", 1).is_some());
+        assert!(q.archive_get("s2", 2).is_none());
+        assert!(!dir.join("archive/s2.azm").exists());
+        assert_eq!(q.archive_size().0, 1);
         fs::remove_dir_all(&dir).unwrap();
     }
 }

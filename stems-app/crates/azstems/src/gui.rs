@@ -293,6 +293,12 @@ struct App {
     jobs: Vec<Map<String, Value>>,
     /// set nell'archivio degli stem
     archived: i64,
+    /// set proposti per l'eliminazione (pagina Archivio)
+    unused_n: usize,
+    archive_open: bool,
+    unused: Vec<jobs::UnusedSet>,
+    unused_sel: HashSet<String>,
+    arch_size: (i64, f64),
     /// chiavette già contate in questo collegamento (archivio: presenza delle canzoni)
     visited: HashSet<PathBuf>,
     log: Vec<String>,
@@ -348,7 +354,7 @@ impl App {
             cfg, q, worker_err,
             usbs: Vec::new(), usb: None, last_scan: long_ago,
             lib: None, loading: None, lib_err: None, cur: None, collapsed: HashSet::new(), sel: HashSet::new(),
-            jobs: Vec::new(), archived: 0, visited: HashSet::new(), log: Vec::new(), last_poll: long_ago, last_done: 0.0,
+            jobs: Vec::new(), archived: 0, visited: HashSet::new(), unused_n: 0, archive_open: false, unused: Vec::new(), unused_sel: HashSet::new(), arch_size: (0, 0.0), log: Vec::new(), last_poll: long_ago, last_done: 0.0,
             settings_open: false, s_mode: String::new(), s_confirm: String::new(), s_err: None,
             confirm_redo: false, notice: None, profile_now, real_now, demo_paused: None,
             export: None, export_confirm: String::new(),
@@ -411,9 +417,9 @@ impl App {
                             .collect();
                         let (q, root, mirror) = (q.clone(), l.root.clone(), stems_root(&self.cfg, &l.root));
                         std::thread::spawn(move || match q.archive_visit(&root, &mirror, &seen) {
-                            Ok((linked, gone)) => q.log(&trf!(
-                                "archivio: {} collegata ({linked} set riconosciuti, {gone} tolti perché non più usati)",
-                                "archive: {} connected ({linked} sets recognised, {gone} removed as no longer used)",
+                            Ok((linked, unused)) => q.log(&trf!(
+                                "archivio: {} collegata ({linked} set riconosciuti, {unused} da rivedere nella pagina Archivio)",
+                                "archive: {} connected ({linked} sets recognised, {unused} to review on the Archive page)",
                                 root.display()
                             )),
                             Err(e) => q.log(&trf!("archivio: {e:#}", "archive: {e:#}")),
@@ -432,6 +438,7 @@ impl App {
             self.last_poll = Instant::now();
             self.jobs = q.list().unwrap_or_default();
             self.archived = q.archive_count();
+            self.unused_n = q.archive_unused().len();
             self.log = q.read_log(60);
             let newest = self
                 .jobs
@@ -727,6 +734,31 @@ impl App {
                     self.s_confirm.clear();
                     self.s_err = None;
                     self.settings_open = true;
+                }
+                ui.add_space(4.0);
+                {
+                    let label = if self.unused_n > 0 {
+                        trf!("🗄  Archivio ({})", "🗄  Archive ({})", self.unused_n)
+                    } else {
+                        tr!("🗄  Archivio", "🗄  Archive").to_owned()
+                    };
+                    let mut b = egui::Button::new(label).min_size(vec2(0.0, 30.0));
+                    if self.unused_n > 0 {
+                        b = b.fill(alpha(pal::ORANGE, 60));
+                    }
+                    let tip = if self.unused_n > 0 {
+                        tr!("Ci sono stem di canzoni che non usi più: decidi tu se eliminarli", "There are stems of songs you no longer use: you decide whether to delete them")
+                    } else {
+                        tr!("Archivio degli stem già fatti", "Archive of the stems already made")
+                    };
+                    if ui.add(b).on_hover_text(tip).clicked()
+                        && let Some(q) = &self.q
+                    {
+                        self.unused = q.archive_unused();
+                        self.unused_sel = self.unused.iter().map(|u| u.file.clone()).collect();
+                        self.arch_size = q.archive_size();
+                        self.archive_open = true;
+                    }
                 }
                 ui.add_space(4.0);
                 // language: ITA / ENG (right to left: ENG first)
@@ -1182,6 +1214,89 @@ impl App {
                 }
             }
         }
+        if self.archive_open {
+            let (mut close, mut delete, mut keep) = (false, false, false);
+            egui::Modal::new(egui::Id::new("archive")).show(ctx, |ui| {
+                ui.set_width(560.0);
+                ui.label(RichText::new(tr!("Archivio degli stem", "Stems archive")).size(18.0).family(bold()));
+                ui.label(RichText::new(trf!(
+                    "{} set · {} sul Mac. Una traccia con lo stesso file, su qualsiasi chiavetta, riusa il suo set senza separare di nuovo.",
+                    "{} sets · {} on the Mac. A track with the same file, on any stick, reuses its set without separating again.",
+                    self.arch_size.0,
+                    fmt_kb(self.arch_size.1)
+                )).color(pal::MUTED));
+                ui.add_space(10.0);
+                section_label(ui, tr!("NON PIÙ USATI", "NO LONGER USED"));
+                if self.unused.is_empty() {
+                    ui.label(RichText::new(tr!("Niente da eliminare.", "Nothing to delete.")).color(pal::MUTED));
+                } else {
+                    ui.label(RichText::new(trf!(
+                        "Queste canzoni mancano da {} collegamenti di fila su tutte le chiavette che le avevano. Eliminare il set libera spazio; se la canzone torna, verrà separata di nuovo.",
+                        "These songs have been missing for {} connections in a row from every stick that had them. Deleting a set frees space; if the song comes back, it is separated again.",
+                        jobs::ARCHIVE_MISSES
+                    )).color(pal::MUTED));
+                    ui.add_space(6.0);
+                    let sel_kb: f64 = self.unused.iter().filter(|u| self.unused_sel.contains(&u.file)).map(|u| u.kb).sum();
+                    ui.horizontal(|ui| {
+                        if ghost_button(ui, tr!("Tutti", "All")) {
+                            self.unused_sel = self.unused.iter().map(|u| u.file.clone()).collect();
+                        }
+                        if ghost_button(ui, tr!("Nessuno", "None")) {
+                            self.unused_sel.clear();
+                        }
+                        ui.label(RichText::new(trf!("{} selezionati · {}", "{} selected · {}", self.unused_sel.len(), fmt_kb(sel_kb))).color(pal::FAINT));
+                    });
+                    egui::ScrollArea::vertical().max_height(320.0).auto_shrink([false, true]).show(ui, |ui| {
+                        for u in &self.unused {
+                            let mut on = self.unused_sel.contains(&u.file);
+                            ui.horizontal(|ui| {
+                                if ui.checkbox(&mut on, RichText::new(&u.name).family(semibold())).changed() {
+                                    if on {
+                                        self.unused_sel.insert(u.file.clone());
+                                    } else {
+                                        self.unused_sel.remove(&u.file);
+                                    }
+                                }
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(RichText::new(fmt_kb(u.kb)).color(pal::MUTED));
+                                    ui.label(RichText::new(&u.sticks).size(11.0).color(pal::FAINT));
+                                });
+                            });
+                        }
+                    });
+                }
+                ui.add_space(12.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let any = !self.unused_sel.is_empty();
+                    if primary_button(ui, &trf!("Elimina {} set", "Delete {} sets", self.unused_sel.len()), any) {
+                        delete = true;
+                    }
+                    if ui.add_enabled(any, egui::Button::new(tr!("Tieni", "Keep"))).on_hover_text(tr!("Restano nell'archivio e non vengono più proposti", "They stay in the archive and are not proposed again")).clicked() {
+                        keep = true;
+                    }
+                    if ui.button(tr!("Chiudi", "Close")).clicked() {
+                        close = true;
+                    }
+                });
+            });
+            if (delete || keep)
+                && let Some(q) = &self.q
+            {
+                let files: Vec<String> = self.unused_sel.iter().cloned().collect();
+                let r = if delete { q.archive_remove(&files).map(|_| ()) } else { q.archive_keep(&files) };
+                if let Err(e) = r {
+                    self.notice = Some((trf!("Errore: {e:#}", "Error: {e:#}"), Instant::now()));
+                }
+                self.unused = q.archive_unused();
+                self.unused_sel.clear();
+                self.arch_size = q.archive_size();
+                self.unused_n = self.unused.len();
+                self.archived = self.arch_size.0;
+            }
+            if close {
+                self.archive_open = false;
+            }
+        }
         if self.settings_open {
             let mut close = None;
             egui::Modal::new(egui::Id::new("settings")).show(ctx, |ui| {
@@ -1200,7 +1315,7 @@ impl App {
                     });
                 }
                 ui.add_space(10.0);
-                section_label(ui, "MOTORE");
+                section_label(ui, tr!("MOTORE", "ENGINE"));
                 ui.label(RichText::new(tr!("Si sceglie in alto (Veloce / Qualità); vale per le tracce che partono da quel momento.", "Chosen at the top (Fast / Quality); it applies to the tracks that start from then on.")).color(pal::MUTED));
                 ui.add_space(10.0);
                 section_label(ui, "CARTELLA DATI (CODA, LOG, TEMPORANEI)");
@@ -1427,6 +1542,16 @@ mod snapshot {
             job(4, "Track with an odd name", "error", tr!("formato non supportato senza ffmpeg", "format not supported without ffmpeg"), None, t - 120.0),
         ];
         a.log = vec!["2026-11-17 19:40:02 app started (mode test)\n".into()];
+        if state == "archive" {
+            a.unused_n = 3;
+            a.unused = [("Mambo No. 5 - Lou Bega", 1480.0, "PARTY"), ("Macarena - Los Del Rio", 1390.0, "PARTY, WEDDING"), ("Ketchup Song - Las Ketchup", 1210.0, "WEDDING")]
+                .iter()
+                .map(|(n, kb, st)| jobs::UnusedSet { file: format!("{n}.azm"), name: (*n).into(), kb: *kb, sticks: (*st).into() })
+                .collect();
+            a.unused_sel = a.unused.iter().take(2).map(|u| u.file.clone()).collect();
+            a.arch_size = (332, 465_000.0);
+            a.archive_open = true;
+        }
         if state == "settings" {
             a.settings_open = true;
             a.s_mode = "real".into();
@@ -1448,7 +1573,7 @@ mod snapshot {
     fn ui_snapshots() {
         let out = crate::config::project_dir().join("target/ui");
         std::fs::create_dir_all(&out).unwrap();
-        for state in ["main", "paused", "settings", "empty", "export"] {
+        for state in ["main", "paused", "settings", "empty", "export", "archive"] {
             let mut h = egui_kittest::Harness::builder()
                 .with_size(vec2(1360.0, 820.0))
                 .with_pixels_per_point(1.0)
