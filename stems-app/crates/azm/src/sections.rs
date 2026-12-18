@@ -65,7 +65,7 @@ pub fn lz_unpack(blob: &[u8], size: usize) -> Result<Vec<u8>> {
         }
     }
     if out.len() < size {
-        bail!("blocco LZMA più corto del dichiarato ({} < {size})", out.len());
+        bail!(crate::trf!("blocco LZMA più corto del dichiarato ({} < {size})", "LZMA block shorter than declared ({} < {size})", out.len()));
     }
     out.truncate(size);
     Ok(out)
@@ -198,7 +198,7 @@ pub fn pack_meta(items: &[(&str, String)]) -> Result<Vec<u8>> {
     let mut s = String::new();
     for (k, v) in items {
         if k.contains('=') || k.contains('\n') {
-            bail!("chiave META non valida: {k}");
+            bail!(crate::trf!("chiave META non valida: {k}", "invalid META key: {k}"));
         }
         s.push_str(k);
         s.push('=');
@@ -210,7 +210,7 @@ pub fn pack_meta(items: &[(&str, String)]) -> Result<Vec<u8>> {
 
 /// Lettura minima di un blocco MASK (per i test di andata e ritorno).
 pub fn unpack_mask(b: &[u8]) -> Result<(Vec<u8>, usize, usize)> {
-    let rd = |o: usize, n: usize| -> Result<&[u8]> { b.get(o..o + n).context("MASK troncata") };
+    let rd = |o: usize, n: usize| -> Result<&[u8]> { b.get(o..o + n).context(crate::tr!("MASK troncata", "truncated MASK")) };
     let u32_at = |o: usize| -> Result<u32> { Ok(u32::from_le_bytes(rd(o, 4)?.try_into()?)) };
     let u16_at = |o: usize| -> Result<u16> { Ok(u16::from_le_bytes(rd(o, 2)?.try_into()?)) };
     let frames = u32_at(0)? as usize;

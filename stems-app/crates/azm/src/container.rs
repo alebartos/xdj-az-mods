@@ -35,7 +35,7 @@ pub fn write_azm(f: &AzmFile) -> Result<Vec<u8>> {
     }
     order.extend(f.sections.iter().filter(|(t, _)| !known.contains(&t)));
     if order.len() > MAX_SECTIONS {
-        bail!("troppe sezioni");
+        bail!(crate::tr!("troppe sezioni", "too many sections"));
     }
 
     let mut pos = HEADER_SIZE + SECT_SIZE * order.len();
@@ -77,10 +77,10 @@ pub fn write_azm(f: &AzmFile) -> Result<Vec<u8>> {
 /// Lettura minima (per i test): sezioni con CRC valido.
 pub fn read_sections(data: &[u8]) -> Result<Vec<([u8; 4], Vec<u8>)>> {
     if data.len() < HEADER_SIZE || &data[..8] != MAGIC {
-        bail!("non è un file AZM");
+        bail!(crate::tr!("non è un file AZM", "not an AZM file"));
     }
     if crc32(&data[..44]) != u32::from_le_bytes(data[44..48].try_into()?) {
-        bail!("CRC dell'header errato");
+        bail!(crate::tr!("CRC dell'header errato", "bad header CRC"));
     }
     let n = u32::from_le_bytes(data[40..44].try_into()?) as usize;
     let mut out = Vec::new();

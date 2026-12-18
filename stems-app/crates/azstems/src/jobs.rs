@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
+use azm::{tr, trf};
 use rusqlite::{Connection, params};
 use serde_json::{Map, Value};
 
@@ -140,13 +141,13 @@ impl Queue {
         let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(q.dir.join("queue.lock"))?;
         // SAFETY: flock su un descrittore valido; il lock dura finché il file resta aperto.
         if unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&f), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-            bail!("un'altra istanza dell'app sta già lavorando su {}", q.dir.display());
+            bail!(trf!("un'altra istanza dell'app sta già lavorando su {}", "another instance of the app is already working on {}", q.dir.display()));
         }
         q._lock = Some(Arc::new(f));
         PAUSED.store(q.cfg.load().get("paused").and_then(Value::as_bool).unwrap_or(false), Ordering::SeqCst);
         q.db.lock().unwrap().execute(
-            "UPDATE jobs SET state='queued', message='ripreso dopo un riavvio' WHERE state IN ('working','waiting')",
-            [],
+            "UPDATE jobs SET state='queued', message=? WHERE state IN ('working','waiting')",
+            [tr!("ripreso dopo un riavvio", "resumed after a restart")],
         )?;
         Ok(q)
     }
@@ -188,7 +189,7 @@ impl Queue {
                 added += 1;
             }
         }
-        self.log(&format!("accodate {added} tracce da {stick_name} (motore {}, rifai={force})", profile(&self.cfg).engine));
+        self.log(&trf!("accodate {added} tracce da {stick_name} (motore {}, rifai={force})", "queued {added} tracks from {stick_name} (engine {}, redo={force})", profile(&self.cfg).engine));
         Ok(added)
     }
 
@@ -269,12 +270,12 @@ impl Queue {
         let src = Path::new(stick).join(rel.trim_start_matches('/'));
         let d = self.tmp(id);
         fs::create_dir_all(&d)?;
-        let dst = d.join(src.file_name().context("nome della traccia")?);
+        let dst = d.join(src.file_name().context(tr!("nome della traccia", "track name"))?);
         if dst.exists() && fs::metadata(&dst)?.len() == fs::metadata(&src)?.len() {
             return Ok(dst);
         }
         let part = d.join(format!("{}.part", dst.file_name().unwrap().to_string_lossy()));
-        fs::copy(&src, &part).with_context(|| format!("copia della traccia fallita: {}", src.display()))?;
+        fs::copy(&src, &part).with_context(|| trf!("copia della traccia fallita: {}", "copying the track failed: {}", src.display()))?;
         // data di modifica come l'originale (va in source.json; come shutil.copy2 in Python)
         if let Ok(mt) = fs::metadata(&src).and_then(|m| m.modified()) {
             let _ = fs::File::options().write(true).open(&part).and_then(|f| f.set_modified(mt));
@@ -301,7 +302,7 @@ impl Queue {
             if is_paused() {
                 if worker.child_pid().is_some() {
                     worker.stop(); // in pausa: libera GPU e memoria
-                    self.log("coda in pausa (Stop)");
+                    self.log(tr!("coda in pausa (Stop)", "queue paused (Stop)"));
                 }
                 if once {
                     break;
@@ -321,7 +322,7 @@ impl Queue {
                     std::thread::sleep(Duration::from_secs(2));
                 }
                 Err(e) => {
-                    self.log(&format!("ERRORE worker: {e:#}"));
+                    self.log(&trf!("ERRORE worker: {e:#}", "worker ERROR: {e:#}"));
                     std::thread::sleep(Duration::from_secs(2));
                 }
             }
@@ -344,13 +345,13 @@ impl Queue {
                 }
                 if mounted(r) {
                     c.execute(
-                        "UPDATE jobs SET message='' WHERE stick=? AND state IN ('queued','waiting') AND message LIKE 'in pausa%'",
+                        "UPDATE jobs SET message='' WHERE stick=? AND state IN ('queued','waiting') AND (message LIKE 'in pausa%' OR message LIKE 'paused%')",
                         params![st],
                     )?;
                 } else {
                     c.execute(
                         "UPDATE jobs SET message=? WHERE stick=? AND state IN ('queued','waiting')",
-                        params![format!("in pausa: chiavetta {} non collegata", basename(&st)), st],
+                        params![trf!("in pausa: chiavetta {} non collegata", "paused: stick {} not connected", basename(&st)), st],
                     )?;
                 }
             }
@@ -359,23 +360,23 @@ impl Queue {
             return Ok(false);
         };
         let id = job.get("id").and_then(Value::as_i64).unwrap_or(0);
-        self.set(id, &[("state", "working".into()), ("message", format!("separazione con {}", profile(&self.cfg).desc).into())])?;
+        self.set(id, &[("state", "working".into()), ("message", trf!("separazione con {}", "separating with {}", profile(&self.cfg).desc).into())])?;
         if let Err(e) = self.process(job, worker) {
             let stick = s(job, "stick");
             if e.is::<azsep::Cancelled>() || is_paused() {
-                self.set(id, &[("state", "queued".into()), ("message", "fermata (Stop): riparte con Continua".into())])?;
-                self.log(&format!("job {id} {}: fermata dall'utente", s(job, "key")));
+                self.set(id, &[("state", "queued".into()), ("message", tr!("fermata (Stop): riparte con Continua", "stopped (Stop): resumes with Continue").into())])?;
+                self.log(&trf!("job {id} {}: fermata dall'utente", "job {id} {}: stopped by the user", s(job, "key")));
             } else if !Path::new(&stick).is_dir() {
                 // chiavetta tolta durante il lavoro: in pausa, non errore
                 self.set(id, &[
                     ("state", "queued".into()),
-                    ("message", format!("in pausa: chiavetta {} non collegata", basename(&stick)).into()),
+                    ("message", trf!("in pausa: chiavetta {} non collegata", "paused: stick {} not connected", basename(&stick)).into()),
                 ])?;
-                self.log(&format!("job {id} {}: chiavetta scollegata, in pausa", s(job, "key")));
+                self.log(&trf!("job {id} {}: chiavetta scollegata, in pausa", "job {id} {}: stick disconnected, paused", s(job, "key")));
             } else {
                 let msg: String = format!("{e:#}").chars().take(300).collect();
                 self.set(id, &[("state", "error".into()), ("message", msg.into())])?;
-                self.log(&format!("job {id} {}: ERRORE {e:#}", s(job, "key")));
+                self.log(&trf!("job {id} {}: ERRORE {e:#}", "job {id} {}: ERROR {e:#}", s(job, "key")));
             }
             let _ = fs::remove_dir_all(self.tmp(id));
         }
@@ -406,7 +407,7 @@ impl Queue {
         drop(sep);
 
         if !Path::new(&stick_p).is_dir() {
-            bail!("chiavetta scollegata");
+            bail!(tr!("chiavetta scollegata", "stick disconnected"));
         }
         let root = self.target_root(&stick_p, &name);
         fs::create_dir_all(&root)?;
@@ -428,15 +429,17 @@ impl Queue {
             ("residual_db", ((resid * 10.0).round() / 10.0).into()),
             ("offset", 0.into()),
             ("engine", prof.engine.into()),
-            ("message", format!(
+            ("message", trf!(
                 "ok in {:.0} s (separazione {sep_s:.0} s = {:.1}x tempo reale)",
+                "ok in {:.0} s (separation {sep_s:.0} s = {:.1}x real time)",
                 t0.elapsed().as_secs_f64(),
                 dur / sep_s.max(1e-3)
             ).into()),
         ])?;
         let mode = if self.cfg.real_mode() { "real" } else { "test" };
-        self.log(&format!(
+        self.log(&trf!(
             "job {id} {key}: scritto {} ({} KB, {}, separazione {sep_s:.1} s per {dur:.0} s di audio, residuo {resid:.1} dB, modo {mode})",
+            "job {id} {key}: wrote {} ({} KB, {}, separation {sep_s:.1} s for {dur:.0} s of audio, residual {resid:.1} dB, mode {mode})",
             out.display(),
             data.len() / 1024,
             prof.desc

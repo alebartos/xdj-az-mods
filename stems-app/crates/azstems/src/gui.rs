@@ -19,11 +19,12 @@ use eframe::egui::{
 };
 use serde_json::{Map, Value, json};
 
+use azm::{tr, trf};
+
 use crate::config::Config;
 use crate::jobs::{self, NewTrack, Queue, estimate_kb, profile};
 use crate::library::{self, Playlist, Track};
 
-const CONFIRM: &str = "SCRIVI SULLA CHIAVETTA";
 
 // ---------------------------------------------------------------------- tema
 mod pal {
@@ -323,8 +324,8 @@ impl App {
             let (cfg, err) = (cfg.clone(), worker_err.clone());
             std::thread::Builder::new().name("worker".into()).spawn(move || match Queue::open_worker(cfg) {
                 Ok(w) => {
-                    let mode = if w.cfg.real_mode() { "SCRITTURA SULLA CHIAVETTA" } else { "prova" };
-                    w.log(&format!("app avviata (modo {mode}, dati {})", w.dir.display()));
+                    let mode = if w.cfg.real_mode() { tr!("SCRITTURA SULLA CHIAVETTA", "WRITING TO THE STICK") } else { tr!("prova", "test") };
+                    w.log(&trf!("app avviata (modo {mode}, dati {})", "app started (mode {mode}, data {})", w.dir.display()));
                     w.run(&models, false);
                 }
                 Err(e) => *err.lock().unwrap() = Some(format!("{e:#}")),
@@ -448,9 +449,9 @@ impl App {
             .collect();
         let name = l.root.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let msg = match q.add(&l.root.to_string_lossy(), &name, &sel, force) {
-            Ok(0) => "Niente da aggiungere: già in coda o già con stem.".to_owned(),
-            Ok(n) => format!("{n} tracce aggiunte alla coda."),
-            Err(e) => format!("Errore: {e:#}"),
+            Ok(0) => tr!("Niente da aggiungere: già in coda o già con stem.", "Nothing to add: already queued or already with stems.").to_owned(),
+            Ok(n) => trf!("{n} tracce aggiunte alla coda.", "{n} tracks added to the queue."),
+            Err(e) => trf!("Errore: {e:#}", "Error: {e:#}"),
         };
         self.notice = Some((msg, Instant::now()));
         self.sel.clear();
@@ -464,7 +465,7 @@ impl App {
         if self.cfg.save(&json!({"profile": p})).is_ok() {
             self.profile_now = p.to_owned();
             if let Some(q) = &self.q {
-                q.log(&format!("profilo: {}", profile(&self.cfg).desc));
+                q.log(&trf!("profilo: {}", "profile: {}", profile(&self.cfg).desc));
             }
         }
     }
@@ -477,7 +478,7 @@ impl App {
         let now = !jobs::is_paused();
         jobs::set_paused(&self.cfg, now);
         if let Some(q) = &self.q {
-            q.log(if now { "Stop: coda ferma" } else { "Continua: coda ripartita" });
+            q.log(if now { tr!("Stop: coda ferma", "Stop: queue stopped") } else { tr!("Continua: coda ripartita", "Continue: queue restarted") });
         }
         self.refresh_soon();
     }
@@ -498,7 +499,7 @@ impl App {
             let mut e = ex.lock().unwrap();
             match m {
                 Ok(m) => e.mods = m,
-                Err(err) => e.mods_msg = Some(format!("modulo: {err:#}")),
+                Err(err) => e.mods_msg = Some(trf!("modulo: {err:#}", "module: {err:#}")),
             }
             match r {
                 Ok(p) => e.plan = p,
@@ -528,9 +529,9 @@ impl App {
                 let r = crate::stick::install_mods(&crate::default_mods(), &stick);
                 let mut e = ex.lock().unwrap();
                 e.mods_msg = Some(match r {
-                    Ok(Some(b)) => format!("Modulo copiato in MODS (il set precedente è in {b})"),
-                    Ok(None) => "Modulo copiato in MODS".into(),
-                    Err(err) => format!("modulo: {err:#}"),
+                    Ok(Some(b)) => trf!("Modulo copiato in MODS (il set precedente è in {b})", "Module copied to MODS (the previous set is in {b})"),
+                    Ok(None) => tr!("Modulo copiato in MODS", "Module copied to MODS").into(),
+                    Err(err) => trf!("modulo: {err:#}", "module: {err:#}"),
                 });
             }
             for i in &todo {
@@ -544,7 +545,7 @@ impl App {
             }
             let mut e = ex.lock().unwrap();
             if let Some(q) = log {
-                q.log(&format!("copia sulla chiavetta {}: {} set copiati, {} errori", stick.display(), e.ok, e.errors.len()));
+                q.log(&trf!("copia sulla chiavetta {}: {} set copiati, {} errori", "copy to stick {}: {} sets copied, {} errors", stick.display(), e.ok, e.errors.len()));
             }
             e.stage = ExStage::Finished;
         });
@@ -559,8 +560,8 @@ impl App {
             ui.set_width(480.0);
             let e = ex.lock().unwrap();
             let name = e.stick.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            ui.label(RichText::new(format!("Copia su {name}")).size(18.0).family(bold()));
-            ui.label(RichText::new("Gli stem fatti in modalità prova vengono copiati sulla chiavetta, senza rifare la separazione.").color(pal::MUTED));
+            ui.label(RichText::new(trf!("Copia su {name}", "Copy to {name}")).size(18.0).family(bold()));
+            ui.label(RichText::new(tr!("Gli stem fatti in modalità prova vengono copiati sulla chiavetta, senza rifare la separazione.", "The stems made in test mode are copied to the stick, without separating again.")).color(pal::MUTED));
             ui.add_space(10.0);
             let n = |f: &dyn Fn(&S) -> bool| e.plan.iter().filter(|i| f(&i.status)).count();
             let todo = n(&|s| matches!(s, S::New | S::Update));
@@ -569,7 +570,7 @@ impl App {
                 ExStage::Planning => {
                     ui.horizontal(|ui| {
                         ui.add(egui::Spinner::new().size(14.0).color(pal::MUTED));
-                        ui.label(RichText::new("Controllo delle tracce sulla chiavetta…").color(pal::MUTED));
+                        ui.label(RichText::new(tr!("Controllo delle tracce sulla chiavetta…", "Checking the tracks on the stick…")).color(pal::MUTED));
                     });
                 }
                 _ if e.fatal.is_some() => {
@@ -577,13 +578,13 @@ impl App {
                 }
                 ExStage::Ready => {
                     for (k, label, col) in [
-                        (todo, "da copiare", pal::ACCENT),
-                        (n(&|s| *s == S::Same), "già presenti e identici", pal::GREEN),
-                        (n(&|s| *s == S::TrackMissing), "traccia non più sulla chiavetta", pal::ORANGE),
-                        (n(&|s| *s == S::TrackChanged), "traccia cambiata (da rifare)", pal::ORANGE),
-                        (n(&|s| matches!(s, S::Invalid(_))), "set non validi", pal::RED),
+                        (todo, tr!("da copiare", "to copy"), pal::ACCENT),
+                        (n(&|s| *s == S::Same), tr!("già presenti e identici", "already there and identical"), pal::GREEN),
+                        (n(&|s| *s == S::TrackMissing), tr!("traccia non più sulla chiavetta", "track no longer on the stick"), pal::ORANGE),
+                        (n(&|s| *s == S::TrackChanged), tr!("traccia cambiata (da rifare)", "track changed (redo it)"), pal::ORANGE),
+                        (n(&|s| matches!(s, S::Invalid(_))), tr!("set non validi", "invalid sets"), pal::RED),
                     ] {
-                        if k > 0 || label == "da copiare" {
+                        if k > 0 || label == tr!("da copiare", "to copy") {
                             ui.horizontal(|ui| {
                                 ui.label(RichText::new(k.to_string()).size(15.0).family(bold()).color(col));
                                 ui.label(RichText::new(label).color(pal::SOFT));
@@ -591,10 +592,10 @@ impl App {
                         }
                     }
                     let mods_label = match e.mods {
-                        crate::stick::ModsStatus::New => "modulo per il deck: da copiare (MODS assente)",
-                        crate::stick::ModsStatus::Update => "modulo per il deck: diverso da quello sulla chiavetta",
-                        crate::stick::ModsStatus::Same => "modulo per il deck: già presente e identico",
-                        crate::stick::ModsStatus::NoSource => "modulo per il deck: non incluso in questa app",
+                        crate::stick::ModsStatus::New => tr!("modulo per il deck: da copiare (MODS assente)", "deck module: to copy (no MODS)"),
+                        crate::stick::ModsStatus::Update => tr!("modulo per il deck: diverso da quello sulla chiavetta", "deck module: different from the one on the stick"),
+                        crate::stick::ModsStatus::Same => tr!("modulo per il deck: già presente e identico", "deck module: already there and identical"),
+                        crate::stick::ModsStatus::NoSource => tr!("modulo per il deck: non incluso in questa app", "deck module: not included in this app"),
                     };
                     ui.label(RichText::new(mods_label).color(if mods_todo { pal::ACCENT } else { pal::MUTED }));
                     if let Some(m) = &e.mods_msg {
@@ -604,21 +605,21 @@ impl App {
                         ui.add_space(8.0);
                         egui::Frame::NONE.fill(alpha(pal::RED, 26)).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(10)).show(ui, |ui| {
                             if todo > 0 {
-                                ui.label(RichText::new(format!("Scrive {todo} cartelle in {name}/STEMS (mai i file audio né il database rekordbox). ~{} MB.", todo * 3 / 2)).color(pal::RED));
+                                ui.label(RichText::new(trf!("Scrive {todo} cartelle in {name}/STEMS (mai i file audio né il database rekordbox). ~{} MB.", "Writes {todo} folders to {name}/STEMS (never the audio files or the rekordbox database). ~{} MB.", todo * 3 / 2)).color(pal::RED));
                             }
                             if e.with_mods {
-                                ui.label(RichText::new(format!("Sostituisce {name}/MODS con AZ-MODS 1.2.9 + il nostro azstem (il vecchio resta in MODS.old-…). Sul deck serve il file settings/azmods-unsigned.on, altrimenti il modulo non firmato non parte.")).color(pal::RED));
+                                ui.label(RichText::new(trf!("Sostituisce {name}/MODS con AZ-MODS 1.2.9 + il nostro azstem (il vecchio resta in MODS.old-…). Sul deck serve il file settings/azmods-unsigned.on, altrimenti il modulo non firmato non parte.", "Replaces {name}/MODS with AZ-MODS 1.2.9 + this fork's modules (the old one stays in MODS.old-…). The deck needs the file settings/azmods-unsigned.on, otherwise the unsigned module does not start.")).color(pal::RED));
                             }
-                            ui.label(format!("Per confermare scrivi {CONFIRM}:"));
+                            ui.label(trf!("Per confermare scrivi {}:", "To confirm, type {}:", crate::confirm_phrase()));
                         });
                     }
                 }
                 ExStage::Running => {
-                    ui.label(format!("Copia in corso: {} / {}", e.done, todo));
+                    ui.label(trf!("Copia in corso: {} / {}", "Copying: {} / {}", e.done, todo));
                     thin_bar(ui, ui.available_width(), if todo > 0 { e.done as f32 / todo as f32 } else { 1.0 }, pal::ACCENT);
                 }
                 ExStage::Finished => {
-                    ui.label(RichText::new(format!("Fatto: {} set copiati", e.ok)).size(15.0).family(bold()).color(pal::GREEN));
+                    ui.label(RichText::new(trf!("Fatto: {} set copiati", "Done: {} sets copied", e.ok)).size(15.0).family(bold()).color(pal::GREEN));
                     if let Some(m) = &e.mods_msg {
                         ui.label(m);
                     }
@@ -632,7 +633,7 @@ impl App {
             let stage_ready = ready && (todo > 0 || with_mods);
             let running = e.stage == ExStage::Running;
             drop(e);
-            if ready && mods_todo && ui.checkbox(&mut with_mods, "Copia anche il modulo per il deck (MODS)").changed() {
+            if ready && mods_todo && ui.checkbox(&mut with_mods, tr!("Copia anche il modulo per il deck (MODS)", "Also copy the deck module (MODS)")).changed() {
                 ex.lock().unwrap().with_mods = with_mods;
             }
             if stage_ready {
@@ -640,10 +641,10 @@ impl App {
             }
             ui.add_space(12.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if stage_ready && primary_button(ui, &if with_mods { format!("Copia {todo} set + modulo") } else { format!("Copia {todo} set") }, self.export_confirm.trim() == CONFIRM) {
+                if stage_ready && primary_button(ui, &if with_mods { trf!("Copia {todo} set + modulo", "Copy {todo} sets + module") } else { trf!("Copia {todo} set", "Copy {todo} sets") }, crate::is_confirm(&self.export_confirm)) {
                     go = true;
                 }
-                if !running && ui.button("Chiudi").clicked() {
+                if !running && ui.button(tr!("Chiudi", "Close")).clicked() {
                     close = true;
                 }
             });
@@ -664,7 +665,7 @@ impl App {
             ui.vertical(|ui| {
                 ui.add_space(1.0);
                 ui.label(RichText::new("AZ Stem").size(16.0).family(bold()));
-                ui.label(RichText::new("stem a maschere per XDJ-AZ").size(11.0).color(pal::MUTED));
+                ui.label(RichText::new(tr!("stem a maschere per XDJ-AZ", "mask stems for the XDJ-AZ")).size(11.0).color(pal::MUTED));
             });
             ui.add_space(18.0);
 
@@ -672,14 +673,14 @@ impl App {
                 .usb
                 .as_ref()
                 .map(|p| p.file_name().unwrap_or_default().to_string_lossy().into_owned())
-                .unwrap_or_else(|| "Nessuna chiavetta".into());
+                .unwrap_or_else(|| tr!("Nessuna chiavetta", "No stick").into());
             let mut chosen = None;
             egui::ComboBox::from_id_salt("usb")
                 .selected_text(RichText::new(format!("💾  {label}")).family(semibold()))
                 .width(190.0)
                 .show_ui(ui, |ui| {
                     if self.usbs.is_empty() {
-                        ui.label(RichText::new("Nessuna chiavetta rekordbox collegata").color(pal::MUTED));
+                        ui.label(RichText::new(tr!("Nessuna chiavetta rekordbox collegata", "No rekordbox stick connected")).color(pal::MUTED));
                     }
                     for u in &self.usbs {
                         let n = u.file_name().unwrap_or_default().to_string_lossy();
@@ -692,25 +693,37 @@ impl App {
                 self.usb = Some(u);
                 self.load_lib();
             }
-            if ui.add(egui::Button::new("⟳").min_size(vec2(30.0, 28.0))).on_hover_text("Rileggi chiavette e libreria").clicked() {
+            if ui.add(egui::Button::new("⟳").min_size(vec2(30.0, 28.0))).on_hover_text(tr!("Rileggi chiavette e libreria", "Rescan sticks and library")).clicked() {
                 self.scan_usbs();
                 self.load_lib();
             }
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.add(egui::Button::new("⚙  Impostazioni").min_size(vec2(0.0, 30.0))).clicked() {
+                if ui.add(egui::Button::new(tr!("⚙  Impostazioni", "⚙  Settings")).min_size(vec2(0.0, 30.0))).clicked() {
                     self.s_mode = self.cfg.get_str("write_mode");
                     self.s_confirm.clear();
                     self.s_err = None;
                     self.settings_open = true;
                 }
                 ui.add_space(4.0);
+                // language: ITA / ENG (right to left: ENG first)
+                for (code, text) in [("en", "ENG"), ("it", "ITA")] {
+                    let on = azm::i18n::code() == code;
+                    let b = egui::Button::new(RichText::new(text).size(11.5).color(if on { pal::TEXT } else { pal::MUTED }))
+                        .fill(if on { pal::CARD_HI } else { Color32::TRANSPARENT })
+                        .min_size(vec2(36.0, 24.0));
+                    if ui.add(b).clicked() && !on {
+                        azm::i18n::set_english(code == "en");
+                        let _ = self.cfg.save(&json!({"lang": code}));
+                    }
+                }
+                ui.add_space(4.0);
                 // Stop / Continua
                 let paused = self.paused();
                 let (txt, col, tip) = if paused {
-                    ("▶  Continua", pal::GREEN, "Riprende la coda")
+                    (tr!("▶  Continua", "▶  Continue"), pal::GREEN, tr!("Riprende la coda", "Resumes the queue"))
                 } else {
-                    ("■  Stop", Color32::from_rgb(0xc9, 0x4a, 0x4a), "Ferma subito la separazione (anche la traccia in corso) e libera la GPU")
+                    ("■  Stop", Color32::from_rgb(0xc9, 0x4a, 0x4a), tr!("Ferma subito la separazione (anche la traccia in corso) e libera la GPU", "Stops the separation now (the current track too) and frees the GPU"))
                 };
                 let b = egui::Button::new(RichText::new(txt).family(semibold()).color(Color32::WHITE)).fill(col).min_size(vec2(108.0, 30.0));
                 if ui.add(b).on_hover_text(tip).clicked() {
@@ -718,17 +731,17 @@ impl App {
                 }
                 ui.add_space(8.0);
                 if self.real_now {
-                    pill(ui, "● SCRIVE SULLA CHIAVETTA", pal::RED);
+                    pill(ui, tr!("● SCRIVE SULLA CHIAVETTA", "● WRITES TO THE STICK"), pal::RED);
                 } else {
-                    pill(ui, "● Modalità prova", pal::GREEN);
+                    pill(ui, tr!("● Modalità prova", "● Test mode"), pal::GREEN);
                 }
                 ui.add_space(8.0);
                 egui::Frame::NONE.fill(pal::CARD_HI).corner_radius(CornerRadius::same(9)).inner_margin(Margin::same(3)).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
                     let mut pick = None;
                     for (key, text, tip) in [
-                        ("quality", "Qualità", "BS-RoFormer · ~2x tempo reale · più pulito"),
-                        ("fast", "Veloce", "htdemucs · ~10x tempo reale"),
+                        ("quality", tr!("Qualità", "Quality"), tr!("BS-RoFormer · ~2x tempo reale · più pulito", "BS-RoFormer · ~2x real time · cleaner")),
+                        ("fast", tr!("Veloce", "Fast"), tr!("htdemucs · ~10x tempo reale", "htdemucs · ~10x real time")),
                     ] {
                         let on = self.profile_now == key;
                         let b = egui::Button::new(
@@ -747,23 +760,23 @@ impl App {
                         self.set_profile(p);
                     }
                 });
-                ui.label(RichText::new("Motore").size(11.5).color(pal::MUTED));
+                ui.label(RichText::new(tr!("Motore", "Engine")).size(11.5).color(pal::MUTED));
             });
         });
         if let Some(e) = self.worker_err.lock().unwrap().clone() {
-            ui.colored_label(pal::RED, format!("La separazione non è attiva: {e}"));
+            ui.colored_label(pal::RED, trf!("La separazione non è attiva: {e}", "Separation is not running: {e}"));
         }
     }
 
     // ------------------------------------------------------------------ barra laterale
     fn sidebar(&mut self, ui: &mut egui::Ui) {
         ui.add_space(12.0);
-        section_label(ui, "LIBRERIA");
+        section_label(ui, tr!("LIBRERIA", "LIBRARY"));
         ui.add_space(2.0);
         if self.loading.is_some() && self.lib.is_none() {
             ui.horizontal(|ui| {
                 ui.add(egui::Spinner::new().size(14.0).color(pal::MUTED));
-                ui.label(RichText::new("Lettura della libreria…").color(pal::MUTED));
+                ui.label(RichText::new(tr!("Lettura della libreria…", "Reading the library…")).color(pal::MUTED));
             });
             return;
         }
@@ -771,7 +784,7 @@ impl App {
             ui.colored_label(pal::RED, e);
         }
         let Some(l) = &self.lib else {
-            ui.label(RichText::new("Nessuna chiavetta").color(pal::MUTED));
+            ui.label(RichText::new(tr!("Nessuna chiavetta", "No stick")).color(pal::MUTED));
             return;
         };
         let mut pick: Option<Option<i64>> = None;
@@ -779,7 +792,7 @@ impl App {
         egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             let done_all = l.tracks.values().filter(|t| has_stems(t)).count();
-            if side_row(ui, "♫", "Tutte le tracce", done_all, l.tracks.len(), self.cur.is_none(), 0.0) {
+            if side_row(ui, "♫", tr!("Tutte le tracce", "All tracks"), done_all, l.tracks.len(), self.cur.is_none(), 0.0) {
                 pick = Some(None);
             }
             ui.add_space(10.0);
@@ -819,21 +832,21 @@ impl App {
     fn tracks(&mut self, ui: &mut egui::Ui) {
         let Some(l) = &self.lib else {
             empty_state(ui, if self.usbs.is_empty() {
-                ("Collega una chiavetta", "Serve una chiavetta USB esportata da rekordbox (cartella PIONEER).")
+                (tr!("Collega una chiavetta", "Connect a stick"), tr!("Serve una chiavetta USB esportata da rekordbox (cartella PIONEER).", "It needs a USB stick exported by rekordbox (PIONEER folder)."))
             } else {
-                ("Scegli una chiavetta", "Dal menu in alto.")
+                (tr!("Scegli una chiavetta", "Pick a stick"), tr!("Dal menu in alto.", "From the menu at the top."))
             });
             return;
         };
         let ids = self.ids();
         let list: Vec<&Track> = ids.iter().filter_map(|i| l.tracks.get(i)).collect();
-        let name = self.cur.and_then(|id| find_pl(&l.tree, id)).map(|p| p.name.clone()).unwrap_or_else(|| "Tutte le tracce".into());
+        let name = self.cur.and_then(|id| find_pl(&l.tree, id)).map(|p| p.name.clone()).unwrap_or_else(|| tr!("Tutte le tracce", "All tracks").into());
         let done = list.iter().filter(|t| has_stems(t)).count();
         let total_s: i64 = list.iter().map(|t| t.length_s.max(0)).sum();
 
         ui.add_space(18.0);
         ui.label(RichText::new(&name).size(24.0).family(bold()));
-        ui.label(RichText::new(format!("{} tracce · {} · {done} con stem", list.len(), fmt_total(total_s))).color(pal::MUTED));
+        ui.label(RichText::new(trf!("{} tracce · {} · {done} con stem", "{} tracks · {} · {done} with stems", list.len(), fmt_total(total_s))).color(pal::MUTED));
         ui.add_space(4.0);
         thin_bar(ui, 240.0, if list.is_empty() { 0.0 } else { done as f32 / list.len() as f32 }, pal::GREEN);
         ui.add_space(14.0);
@@ -845,24 +858,24 @@ impl App {
         let kb = estimate_kb(sel_here.iter().filter(|t| !has_stems(t)).map(|t| t.length_s as f64));
         let (mut go, mut redo, mut all, mut none, mut missing) = (false, false, false, false, false);
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Seleziona").color(pal::MUTED));
-            all = ghost_button(ui, "Tutte");
-            missing = ghost_button(ui, "Senza stem");
-            none = ghost_button(ui, "Nessuna");
+            ui.label(RichText::new(tr!("Seleziona", "Select")).color(pal::MUTED));
+            all = ghost_button(ui, tr!("Tutte", "All"));
+            missing = ghost_button(ui, tr!("Senza stem", "Without stems"));
+            none = ghost_button(ui, tr!("Nessuna", "None"));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let label = if todo > 0 { format!("Separa {todo} tracce") } else { "Separa".into() };
+                let label = if todo > 0 { trf!("Separa {todo} tracce", "Separate {todo} tracks") } else { tr!("Separa", "Separate").into() };
                 go = primary_button(ui, &label, todo > 0);
                 redo = ui
-                    .add_enabled(!sel_here.is_empty(), egui::Button::new("Rifai").min_size(vec2(0.0, 30.0)))
-                    .on_hover_text("Rifà gli stem delle tracce selezionate con il motore attuale")
+                    .add_enabled(!sel_here.is_empty(), egui::Button::new(tr!("Rifai", "Redo")).min_size(vec2(0.0, 30.0)))
+                    .on_hover_text(tr!("Rifà gli stem delle tracce selezionate con il motore attuale", "Redoes the stems of the selected tracks with the current engine"))
                     .clicked();
             });
         });
         ui.label(
             RichText::new(if sel_here.is_empty() {
-                "Clicca le tracce per selezionarle.".to_owned()
+                tr!("Clicca le tracce per selezionarle.", "Click tracks to select them.").to_owned()
             } else {
-                format!("{} selezionate · {todo} da separare · ~{} sulla chiavetta", sel_here.len(), fmt_kb(kb))
+                trf!("{} selezionate · {todo} da separare · ~{} sulla chiavetta", "{} selected · {todo} to separate · ~{} on the stick", sel_here.len(), fmt_kb(kb))
             })
             .size(11.5)
             .color(pal::FAINT),
@@ -878,7 +891,7 @@ impl App {
         let (c_check, c_dur, c_stem) = (36.0, 70.0, 180.0);
         let c_title = (w - c_check - c_dur - c_stem).max(160.0);
         let (hr, _) = ui.allocate_exact_size(vec2(w, 18.0), Sense::hover());
-        for (t, x) in [("TITOLO", c_check), ("DURATA", c_check + c_title), ("STEM", c_check + c_title + c_dur)] {
+        for (t, x) in [(tr!("TITOLO", "TITLE"), c_check), (tr!("DURATA", "LENGTH"), c_check + c_title), (tr!("STEM", "STEMS"), c_check + c_title + c_dur)] {
             ui.painter().text(egui::pos2(hr.left() + x, hr.center().y), egui::Align2::LEFT_CENTER, t, FontId::new(10.5, semibold()), pal::FAINT);
         }
         let (r, _) = ui.allocate_exact_size(vec2(w, 1.0), Sense::hover());
@@ -917,14 +930,14 @@ impl App {
                 let (txt, col) = match t.status.as_str() {
                     "azm" | "both" => {
                         let e = t.engine.to_lowercase();
-                        let kind = if e.contains("roformer") || e.contains("quality") { "Qualità" } else if e.contains("demucs") { "Veloce" } else { "AZM" };
+                        let kind = if e.contains("roformer") || e.contains("quality") { tr!("Qualità", "Quality") } else if e.contains("demucs") { tr!("Veloce", "Fast") } else { "AZM" };
                         let date = t.created.get(5..10).map(|d| format!(" · {}/{}", &d[3..5], &d[0..2])).unwrap_or_default();
-                        (format!("✓ {kind}{date}{}", if t.status == "both" { " + ogg" } else { "" }), if kind == "Qualità" { pal::PURPLE } else { pal::GREEN })
+                        (format!("✓ {kind}{date}{}", if t.status == "both" { " + ogg" } else { "" }), if kind == tr!("Qualità", "Quality") { pal::PURPLE } else { pal::GREEN })
                     }
                     "ogg" => ("ogg AZ-MODS".into(), pal::ORANGE),
-                    "n/a" => ("nome non utilizzabile".into(), pal::RED),
-                    "empty" => ("cartella vuota".into(), pal::RED),
-                    _ => ("senza stem".into(), pal::FAINT),
+                    "n/a" => (tr!("nome non utilizzabile", "unusable name").into(), pal::RED),
+                    "empty" => (tr!("cartella vuota", "empty folder").into(), pal::RED),
+                    _ => (tr!("senza stem", "no stems").into(), pal::FAINT),
                 };
                 let g = ui.painter().layout_no_wrap(txt, FontId::new(11.5, semibold()), col);
                 let pr = egui::Rect::from_min_size(egui::pos2(tx + c_title + c_dur, rect.center().y - 11.0), g.size() + vec2(18.0, 8.0));
@@ -970,10 +983,10 @@ impl App {
         let working = self.jobs.iter().find(|j| get(j, "state") == "working").cloned();
         card(ui, |ui| {
             ui.horizontal(|ui| {
-                section_label(ui, "IN LAVORAZIONE");
+                section_label(ui, tr!("IN LAVORAZIONE", "IN PROGRESS"));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if paused {
-                        pill(ui, "IN PAUSA", pal::ORANGE);
+                        pill(ui, tr!("IN PAUSA", "PAUSED"), pal::ORANGE);
                     }
                 });
             });
@@ -994,17 +1007,17 @@ impl App {
                     let expect = (dur / speed).max(1.0) + 3.0;
                     ui.add_space(4.0);
                     thin_bar(ui, ui.available_width(), (since / expect).min(0.97) as f32, pal::ACCENT);
-                    ui.label(RichText::new(format!("{:.0} s su ~{:.0} s previsti", since, expect)).size(11.5).color(pal::MUTED));
+                    ui.label(RichText::new(trf!("{:.0} s su ~{:.0} s previsti", "{:.0} s of ~{:.0} s expected", since, expect)).size(11.5).color(pal::MUTED));
                 }
                 (_, true) => {
-                    ui.label(RichText::new("Coda ferma. Premi Continua per riprendere.").color(pal::MUTED));
+                    ui.label(RichText::new(tr!("Coda ferma. Premi Continua per riprendere.", "Queue stopped. Press Continue to resume.")).color(pal::MUTED));
                 }
                 (None, false) => {
                     let msg = if queued > 0 {
-                        self.jobs.iter().find(|j| get(j, "message").starts_with("in pausa")).map(|j| get(j, "message"))
-                            .unwrap_or_else(|| "In partenza…".into())
+                        self.jobs.iter().find(|j| { let m = get(j, "message"); m.starts_with("in pausa") || m.starts_with("paused") }).map(|j| get(j, "message"))
+                            .unwrap_or_else(|| tr!("In partenza…", "Starting…").into())
                     } else {
-                        "Niente in coda. Scegli delle tracce e premi Separa.".into()
+                        tr!("Niente in coda. Scegli delle tracce e premi Separa.", "Nothing queued. Pick some tracks and press Separate.").into()
                     };
                     ui.label(RichText::new(msg).color(pal::MUTED));
                 }
@@ -1014,9 +1027,9 @@ impl App {
 
         ui.columns(3, |cols| {
             for (ui, (n, label, col)) in cols.iter_mut().zip([
-                (queued, "in coda", pal::TEXT),
-                (done, "fatte", pal::GREEN),
-                (errors, "errori", if errors > 0 { pal::RED } else { pal::MUTED }),
+                (queued, tr!("in coda", "queued"), pal::TEXT),
+                (done, tr!("fatte", "done"), pal::GREEN),
+                (errors, tr!("errori", "errors"), if errors > 0 { pal::RED } else { pal::MUTED }),
             ]) {
                 egui::Frame::NONE.fill(pal::CARD).corner_radius(CornerRadius::same(10)).stroke(Stroke::new(1.0, pal::LINE))
                     .inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
@@ -1029,14 +1042,14 @@ impl App {
         ui.add_space(8.0);
         let (mut retry, mut clear, mut export) = (false, false, false);
         ui.horizontal(|ui| {
-            retry = ui.add_enabled(errors > 0, egui::Button::new("Riprova errori")).clicked();
-            clear = ui.add_enabled(done > 0, egui::Button::new("Togli completate")).clicked();
+            retry = ui.add_enabled(errors > 0, egui::Button::new(tr!("Riprova errori", "Retry errors"))).clicked();
+            clear = ui.add_enabled(done > 0, egui::Button::new(tr!("Togli completate", "Clear done"))).clicked();
         });
         if !self.real_now && self.usb.is_some() {
             ui.add_space(4.0);
             export = ui
-                .add(egui::Button::new(RichText::new("⇪  Copia sulla chiavetta…").family(semibold())).min_size(vec2(ui.available_width(), 30.0)))
-                .on_hover_text("Copia sulla chiavetta vera gli stem già fatti in modalità prova, senza rifare la separazione")
+                .add(egui::Button::new(RichText::new(tr!("⇪  Copia sulla chiavetta…", "⇪  Copy to stick…")).family(semibold())).min_size(vec2(ui.available_width(), 30.0)))
+                .on_hover_text(tr!("Copia sulla chiavetta vera gli stem già fatti in modalità prova, senza rifare la separazione", "Copies the stems already made in test mode to the real stick, without separating again"))
                 .clicked();
         }
         if export {
@@ -1056,22 +1069,22 @@ impl App {
             }
         }
         ui.add_space(14.0);
-        section_label(ui, "CODA");
+        section_label(ui, tr!("CODA", "QUEUE"));
         ui.add_space(4.0);
 
         let list_h = (ui.available_height() - 46.0).max(120.0);
         egui::ScrollArea::vertical().id_salt("jobs").max_height(list_h).auto_shrink([false, false]).show(ui, |ui| {
             if self.jobs.is_empty() {
-                ui.label(RichText::new("La coda è vuota.").color(pal::MUTED));
+                ui.label(RichText::new(tr!("La coda è vuota.", "The queue is empty.")).color(pal::MUTED));
             }
             let w = ui.available_width();
             for j in self.jobs.iter().take(150) {
                 let st = get(j, "state");
                 let (col, label) = match st.as_str() {
-                    "done" => (pal::GREEN, "fatta"),
-                    "error" => (pal::RED, "errore"),
-                    "working" => (pal::ACCENT, "in corso"),
-                    _ => (pal::FAINT, "in coda"),
+                    "done" => (pal::GREEN, tr!("fatta", "done")),
+                    "error" => (pal::RED, tr!("errore", "error")),
+                    "working" => (pal::ACCENT, tr!("in corso", "working")),
+                    _ => (pal::FAINT, tr!("in coda", "queued")),
                 };
                 let title = if get(j, "title").is_empty() { get(j, "key") } else { get(j, "title") };
                 let msg = get(j, "message");
@@ -1108,9 +1121,9 @@ impl App {
     fn status_bar(&self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             let where_ = match &self.usb {
-                Some(u) if self.real_now => format!("Gli stem vengono scritti in {}/STEMS", u.display()),
-                Some(u) => format!("Modalità prova: gli stem vanno in {}", stems_root(&self.cfg, u).join("STEMS").display()),
-                None => "Nessuna chiavetta collegata".into(),
+                Some(u) if self.real_now => trf!("Gli stem vengono scritti in {}/STEMS", "Stems are written to {}/STEMS", u.display()),
+                Some(u) => trf!("Modalità prova: gli stem vanno in {}", "Test mode: stems go to {}", stems_root(&self.cfg, u).join("STEMS").display()),
+                None => tr!("Nessuna chiavetta collegata", "No stick connected").into(),
             };
             ui.label(RichText::new(where_).size(11.0).color(pal::FAINT));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1125,15 +1138,15 @@ impl App {
             let mut close = None;
             egui::Modal::new(egui::Id::new("redo")).show(ctx, |ui| {
                 ui.set_width(380.0);
-                ui.label(RichText::new("Rifare gli stem?").size(17.0).family(bold()));
+                ui.label(RichText::new(tr!("Rifare gli stem?", "Redo the stems?")).size(17.0).family(bold()));
                 ui.add_space(4.0);
-                ui.label(RichText::new("Le tracce selezionate vengono separate di nuovo con il motore attuale; i file stems.azm esistenti vengono sostituiti.").color(pal::MUTED));
+                ui.label(RichText::new(tr!("Le tracce selezionate vengono separate di nuovo con il motore attuale; i file stems.azm esistenti vengono sostituiti.", "The selected tracks are separated again with the current engine; the existing stems.azm files are replaced.")).color(pal::MUTED));
                 ui.add_space(12.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if primary_button(ui, "Rifai", true) {
+                    if primary_button(ui, tr!("Rifai", "Redo"), true) {
                         close = Some(true);
                     }
-                    if ui.button("Annulla").clicked() {
+                    if ui.button(tr!("Annulla", "Cancel")).clicked() {
                         close = Some(false);
                     }
                 });
@@ -1149,22 +1162,22 @@ impl App {
             let mut close = None;
             egui::Modal::new(egui::Id::new("settings")).show(ctx, |ui| {
                 ui.set_width(460.0);
-                ui.label(RichText::new("Impostazioni").size(18.0).family(bold()));
+                ui.label(RichText::new(tr!("Impostazioni", "Settings")).size(18.0).family(bold()));
                 ui.add_space(10.0);
-                section_label(ui, "DOVE SCRIVERE GLI STEM");
-                ui.radio_value(&mut self.s_mode, "test".to_owned(), "Chiavetta di prova (cartella sul disco del progetto)");
-                ui.radio_value(&mut self.s_mode, "real".to_owned(), "Chiavetta vera");
+                section_label(ui, tr!("DOVE SCRIVERE GLI STEM", "WHERE TO WRITE THE STEMS"));
+                ui.radio_value(&mut self.s_mode, "test".to_owned(), tr!("Chiavetta di prova (cartella sul disco del Mac)", "Test stick (a folder on the Mac)"));
+                ui.radio_value(&mut self.s_mode, "real".to_owned(), tr!("Chiavetta vera", "Real stick"));
                 if self.s_mode == "real" && !self.real_now {
                     ui.add_space(6.0);
                     egui::Frame::NONE.fill(alpha(pal::RED, 26)).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(10)).show(ui, |ui| {
-                        ui.label(RichText::new("Gli stem verranno scritti nella cartella STEMS della chiavetta vera (mai i file audio né il database rekordbox).").color(pal::RED));
-                        ui.label(format!("Per confermare scrivi {CONFIRM}:"));
+                        ui.label(RichText::new(tr!("Gli stem verranno scritti nella cartella STEMS della chiavetta vera (mai i file audio né il database rekordbox).", "Stems will be written to the STEMS folder of the real stick (never the audio files or the rekordbox database).")).color(pal::RED));
+                        ui.label(trf!("Per confermare scrivi {}:", "To confirm, type {}:", crate::confirm_phrase()));
                         ui.add(egui::TextEdit::singleline(&mut self.s_confirm).desired_width(f32::INFINITY));
                     });
                 }
                 ui.add_space(10.0);
                 section_label(ui, "MOTORE");
-                ui.label(RichText::new("Si sceglie in alto (Veloce / Qualità); vale per le tracce che partono da quel momento.").color(pal::MUTED));
+                ui.label(RichText::new(tr!("Si sceglie in alto (Veloce / Qualità); vale per le tracce che partono da quel momento.", "Chosen at the top (Fast / Quality); it applies to the tracks that start from then on.")).color(pal::MUTED));
                 ui.add_space(10.0);
                 section_label(ui, "CARTELLA DATI (CODA, LOG, TEMPORANEI)");
                 ui.label(RichText::new(self.cfg.data_dir().display().to_string()).size(11.5).color(pal::MUTED));
@@ -1174,10 +1187,10 @@ impl App {
                 }
                 ui.add_space(14.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if primary_button(ui, "Salva", true) {
+                    if primary_button(ui, tr!("Salva", "Save"), true) {
                         close = Some(true);
                     }
-                    if ui.button("Annulla").clicked() {
+                    if ui.button(tr!("Annulla", "Cancel")).clicked() {
                         close = Some(false);
                     }
                 });
@@ -1185,13 +1198,13 @@ impl App {
             match close {
                 Some(false) => self.settings_open = false,
                 Some(true) => {
-                    if self.s_mode == "real" && !self.real_now && self.s_confirm.trim() != CONFIRM {
-                        self.s_err = Some("Per scrivere sulla chiavetta vera serve la conferma esplicita.".into());
+                    if self.s_mode == "real" && !self.real_now && !crate::is_confirm(&self.s_confirm) {
+                        self.s_err = Some(tr!("Per scrivere sulla chiavetta vera serve la conferma esplicita.", "Writing to the real stick needs an explicit confirmation.").into());
                     } else {
                         match self.cfg.save(&json!({"write_mode": self.s_mode})) {
                             Ok(_) => {
                                 if let Some(q) = &self.q {
-                                    q.log(&format!("impostazioni salvate: write_mode={}", self.s_mode));
+                                    q.log(&trf!("impostazioni salvate: write_mode={}", "settings saved: write_mode={}", self.s_mode));
                                 }
                                 self.real_now = self.s_mode == "real";
                                 self.settings_open = false;
@@ -1297,7 +1310,7 @@ pub fn run(cfg: Config, models: PathBuf) -> anyhow::Result<()> {
         install_theme(&cc.egui_ctx);
         Ok(Box::new(app))
     }))
-    .map_err(|e| anyhow::anyhow!("finestra: {e}"))
+    .map_err(|e| anyhow::anyhow!(trf!("finestra: {e}", "window: {e}")))
 }
 
 // ---------------------------------------------------------------------- rendering di prova
@@ -1348,15 +1361,15 @@ mod snapshot {
         }
         let all: Vec<i64> = (1..=rows.len() as i64).collect();
         let tree = vec![
-            Playlist::demo(100, "Matrimonio", false, vec![4, 5, 9, 10], vec![]),
-            Playlist::demo(101, "Zia", true, vec![], vec![
-                Playlist::demo(102, "ANNI 80", false, all.clone(), vec![]),
-                Playlist::demo(103, "Cena", false, vec![1, 2, 3, 11], vec![]),
-                Playlist::demo(104, "Lento", false, vec![7], vec![]),
+            Playlist::demo(100, "Wedding", false, vec![4, 5, 9, 10], vec![]),
+            Playlist::demo(101, "Parties", true, vec![], vec![
+                Playlist::demo(102, "80s", false, all.clone(), vec![]),
+                Playlist::demo(103, "Dinner", false, vec![1, 2, 3, 11], vec![]),
+                Playlist::demo(104, "Slow", false, vec![7], vec![]),
             ]),
-            Playlist::demo(105, "Frontemare", true, vec![], vec![
-                Playlist::demo(106, "EL Picho", false, vec![8, 12, 13], vec![]),
-                Playlist::demo(107, "Hawaian", false, vec![6, 14], vec![]),
+            Playlist::demo(105, "Beach bar", true, vec![], vec![
+                Playlist::demo(106, "Latin", false, vec![8, 12, 13], vec![]),
+                Playlist::demo(107, "Summer", false, vec![6, 14], vec![]),
             ]),
         ];
         let root = PathBuf::from("/Volumes/USB");
@@ -1382,14 +1395,14 @@ mod snapshot {
         let t = now_s();
         a.jobs = vec![
             job(7, "Ring My Bell - Anita Ward", if state == "paused" { "queued" } else { "working" },
-                if state == "paused" { "fermata (Stop): riparte con Continua" } else { "separazione con stemd htdemucs (fast)" }, None, t - 14.0),
+                if state == "paused" { tr!("fermata (Stop): riparte con Continua", "stopped (Stop): resumes with Continue") } else { tr!("separazione con stemd htdemucs (fast)", "separating with stemd htdemucs (fast)") }, None, t - 14.0),
             job(8, "Le Freak - CHIC", "queued", "", None, t),
             job(9, "Funkytown - Lipps Inc.", "queued", "", None, t),
-            job(6, "Daddy Cool - Boney M.", "done", "ok in 24 s (separazione 21 s = 9.9x tempo reale)", Some(1312.0), t - 60.0),
-            job(5, "Der Kommissar - Falco", "done", "ok in 23 s (separazione 20 s = 10.1x tempo reale)", Some(1201.0), t - 90.0),
-            job(4, "Track con nome strano", "error", "formato non supportato senza ffmpeg", None, t - 120.0),
+            job(6, "Daddy Cool - Boney M.", "done", tr!("ok in 24 s (separazione 21 s = 9.9x tempo reale)", "ok in 24 s (separation 21 s = 9.9x real time)"), Some(1312.0), t - 60.0),
+            job(5, "Der Kommissar - Falco", "done", tr!("ok in 23 s (separazione 20 s = 10.1x tempo reale)", "ok in 23 s (separation 20 s = 10.1x real time)"), Some(1201.0), t - 90.0),
+            job(4, "Track with an odd name", "error", tr!("formato non supportato senza ffmpeg", "format not supported without ffmpeg"), None, t - 120.0),
         ];
-        a.log = vec!["2026-11-17 19:40:02 app avviata (modo prova)\n".into()];
+        a.log = vec!["2026-11-17 19:40:02 app started (mode test)\n".into()];
         if state == "settings" {
             a.settings_open = true;
             a.s_mode = "real".into();

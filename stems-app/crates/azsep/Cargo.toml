@@ -7,6 +7,7 @@ publish.workspace = true
 description = "Separazione htdemucs (profilo fast di stemd) per gli stem a maschere XDJ-AZ."
 
 [dependencies]
+azm = { path = "../azm" }
 anyhow = "1"
 stemd-core = { git = "https://github.com/nsaintot/stemd", tag = "v0.2.0" }
 mlx-sys = "0.2"

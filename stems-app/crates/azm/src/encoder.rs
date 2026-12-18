@@ -29,7 +29,7 @@ pub struct Info {
 
 /// FNV-1a 64 come AZ-MODS `source.json` (docs/STEMS-FORMAT.md).
 pub fn fingerprint(path: &Path) -> Result<u64> {
-    let mut f = File::open(path).with_context(|| format!("apertura {}", path.display()))?;
+    let mut f = File::open(path).with_context(|| crate::trf!("apertura {}", "opening {}", path.display()))?;
     let size = f.seek(SeekFrom::End(0))?;
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     let mut eat = |data: &[u8]| {
@@ -195,11 +195,11 @@ fn utc_now() -> String {
 pub fn encode(track: &Path, length: usize, stems: [&[f32]; 4], n: usize, engine: &str) -> Result<(Vec<u8>, Info)> {
     for s in stems {
         if s.len() < n * 2 {
-            bail!("stem più corto di {n} frame");
+            bail!(crate::trf!("stem più corto di {n} frame", "stem shorter than {n} frames"));
         }
     }
     if n <= dsp::NFFT {
-        bail!("traccia troppo corta ({n} campioni)");
+        bail!(crate::trf!("traccia troppo corta ({n} campioni)", "track too short ({n} samples)"));
     }
     let offset = 0i32;
     let edges = &BAND_EDGES[..];

@@ -54,12 +54,13 @@ pub fn run_if_child() {
     if args.next().as_deref() != Some(CHILD_ARG) {
         return;
     }
+    azm::i18n::set_english(std::env::var(azm::i18n::ENV).as_deref() != Ok("it"));
     let models = args.next().unwrap_or_default();
     let model = args.next().unwrap_or_else(|| "htdemucs".into());
     let code = match child_main(Path::new(&models), &model) {
         Ok(()) => 0,
         Err(e) => {
-            eprintln!("azsep figlio: {e:#}");
+            eprintln!("azsep child: {e:#}");
             1
         }
     };
@@ -136,7 +137,7 @@ fn child_main(models: &Path, model: &str) -> Result<()> {
     let fault_kind = std::env::var("AZSEP_FAULT").unwrap_or_default();
 
     let mut sep = load_separator(models, model)
-        .with_context(|| format!("caricamento modello {model} da {}", models.display()))?;
+        .with_context(|| azm::trf!("caricamento modello {model} da {}", "loading model {model} from {}", models.display()))?;
     let parts = Parts::parse("drums,bass,other,vocals").map_err(anyhow::Error::msg)?;
     out.write_all(READY)?;
     out.flush()?;
@@ -150,11 +151,11 @@ fn child_main(models: &Path, model: &str) -> Result<()> {
             return Ok(());
         }
         if &tag != REQUEST {
-            bail!("messaggio sconosciuto {tag:?}");
+            bail!(azm::trf!("messaggio sconosciuto {tag:?}", "unknown message {tag:?}"));
         }
         let frames = proto::read_u64(&mut inp)?;
         if frames == 0 || frames > MAX_FRAMES {
-            bail!("lunghezza non valida: {frames} frame");
+            bail!(azm::trf!("lunghezza non valida: {frames} frame", "invalid length: {frames} frames"));
         }
         let n = usize::try_from(frames)?;
         let inter = proto::read_f32s(&mut inp, n * 2)?;
@@ -208,7 +209,7 @@ fn child_main(models: &Path, model: &str) -> Result<()> {
             let part = Audio::new(mix.data.iter().map(|c| c[from..to].to_vec()).collect(), mix.sample_rate);
             let stems = sep.stems(&pass, &part, from, to)?;
             for source in SOURCES {
-                let a = stems.stem(source).with_context(|| format!("manca la sorgente {source}"))?;
+                let a = stems.stem(source).with_context(|| azm::trf!("manca la sorgente {source}", "missing source {source}"))?;
                 buf.clear();
                 for j in 0..to - from {
                     buf.extend_from_slice(&a.data[0][j].to_le_bytes());

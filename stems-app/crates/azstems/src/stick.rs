@@ -11,6 +11,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use azm::{tr, trf};
 
 use crate::library::{crc_suffix, stem_folder, track_key};
 
@@ -63,7 +64,7 @@ fn stems_root(stick: &Path) -> Result<PathBuf> {
         return Ok(p);
     }
     let p = stick.join("STEMS");
-    fs::create_dir(&p).with_context(|| format!("creazione {}", p.display()))?;
+    fs::create_dir(&p).with_context(|| trf!("creazione {}", "creating {}", p.display()))?;
     Ok(p)
 }
 
@@ -77,7 +78,7 @@ fn same_song(folder: &Path, track_rel: &str, size: u64) -> Option<bool> {
 }
 
 fn write_file(path: &Path, data: &[u8]) -> Result<()> {
-    let mut f = File::create(path).with_context(|| format!("scrittura {}", path.display()))?;
+    let mut f = File::create(path).with_context(|| trf!("scrittura {}", "writing {}", path.display()))?;
     f.write_all(data)?;
     f.sync_all()?;
     Ok(())
@@ -113,7 +114,7 @@ pub fn cleanup_staging(stick: &Path) -> Result<()> {
 pub fn write_set(stick: &Path, track_rel: &str, track_abs: &Path, azm: &[u8], fp: u64) -> Result<PathBuf> {
     let key = track_key(track_rel);
     let Some(base) = stem_folder(&key) else {
-        bail!("il nome della traccia non può avere stem: {track_rel}");
+        bail!(trf!("il nome della traccia non può avere stem: {track_rel}", "this track name cannot have stems: {track_rel}"));
     };
     let root = stems_root(stick)?;
     let size = fs::metadata(track_abs)?.len();
@@ -206,14 +207,14 @@ pub struct ExportItem {
 
 fn read_source(dir: &Path) -> Result<(String, u64, u64)> {
     let v: serde_json::Value = serde_json::from_slice(&fs::read(dir.join("source.json"))?)?;
-    let file = v.get("file").and_then(|x| x.as_str()).context("source.json senza file")?.to_owned();
-    let size = v.get("size").and_then(serde_json::Value::as_u64).context("source.json senza size")?;
+    let file = v.get("file").and_then(|x| x.as_str()).context(tr!("source.json senza file", "source.json without file"))?.to_owned();
+    let size = v.get("size").and_then(serde_json::Value::as_u64).context(tr!("source.json senza size", "source.json without size"))?;
     let fp = v
         .get("fp")
         .and_then(|x| x.as_str())
         .and_then(|s| s.strip_prefix("fnv1a64:"))
         .and_then(|h| u64::from_str_radix(h, 16).ok())
-        .context("source.json senza fp")?;
+        .context(tr!("source.json senza fp", "source.json without fp"))?;
     Ok((file, size, fp))
 }
 
@@ -234,7 +235,7 @@ pub fn plan_export(mirror: &Path, stick: &Path) -> Result<Vec<ExportItem>> {
         let (file, size, fp) = match read_source(&dir) {
             Ok(x) if dir.join(AZM_NAME).is_file() => x,
             Ok(_) => {
-                out.push(ExportItem { folder, track_rel: String::new(), status: ExportStatus::Invalid("manca stems.azm".into()) });
+                out.push(ExportItem { folder, track_rel: String::new(), status: ExportStatus::Invalid(tr!("manca stems.azm", "stems.azm missing").into()) });
                 continue;
             }
             Err(e) => {
@@ -266,7 +267,7 @@ pub fn plan_export(mirror: &Path, stick: &Path) -> Result<Vec<ExportItem>> {
 /// Copia un set della chiavetta di prova sulla chiavetta vera (stesse regole e stessa scrittura
 /// atomica di [`write_set`]; source.json rigenerato dal file sulla chiavetta).
 pub fn export_one(mirror: &Path, stick: &Path, item: &ExportItem) -> Result<PathBuf> {
-    let src_root = crate::library::stems_dir(mirror).context("manca STEMS nella chiavetta di prova")?;
+    let src_root = crate::library::stems_dir(mirror).context(tr!("manca STEMS nella chiavetta di prova", "STEMS missing in the test stick"))?;
     let dir = src_root.join(&item.folder);
     let (file, _, fp) = read_source(&dir)?;
     let azm = fs::read(dir.join(AZM_NAME))?;
@@ -339,11 +340,11 @@ pub fn plan_mods(src: &Path, stick: &Path) -> Result<ModsStatus> {
 pub fn install_mods(src: &Path, stick: &Path) -> Result<Option<String>> {
     let files = mods_files(src)?;
     if !files.iter().any(|f| f == "azstem.so") {
-        bail!("set del modulo incompleto in {}", src.display());
+        bail!(trf!("set del modulo incompleto in {}", "incomplete module set in {}", src.display()));
     }
     let stage_name = format!(".azmods-{}", crate::rand_hex(4));
     let stage = stick.join(&stage_name);
-    fs::create_dir(&stage).with_context(|| format!("creazione {}", stage.display()))?;
+    fs::create_dir(&stage).with_context(|| trf!("creazione {}", "creating {}", stage.display()))?;
     let res = (|| -> Result<Option<String>> {
         let dst = stick.join("MODS");
         let off: Vec<&str> = ["mods.off", "disable"].into_iter().filter(|n| dst.join(n).exists()).collect();
@@ -373,10 +374,10 @@ pub fn install_mods(src: &Path, stick: &Path) -> Result<Option<String>> {
         if dst.exists() {
             let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
             let name = format!("MODS.old-{secs}");
-            fs::rename(&dst, stick.join(&name)).context("spostamento del vecchio MODS")?;
+            fs::rename(&dst, stick.join(&name)).context(tr!("spostamento del vecchio MODS", "moving the old MODS"))?;
             backup = Some(name);
         }
-        fs::rename(&stage, &dst).context("rename della copia in MODS")?;
+        fs::rename(&stage, &dst).context(tr!("rename della copia in MODS", "renaming the copy to MODS"))?;
         clean_appledouble(stick, &[stage_name.clone(), "MODS".into()]);
         fsync_dir(stick);
         Ok(backup)

@@ -452,6 +452,7 @@ name = "azsep"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "azm",
  "libc",
  "mlx-sys",
  "stemd-core",
@@ -2313,6 +2314,7 @@ dependencies = [
 [[package]]
 name = "mlx-rs"
 version = "0.25.3"
+source = "git+https://github.com/nsaintot/mlx-rs-stemd?rev=e735cad30080cca1b91833c3d227ef9dd3dbea2c#e735cad30080cca1b91833c3d227ef9dd3dbea2c"
 dependencies = [
  "bytemuck",
  "dyn-clone",
@@ -2337,6 +2339,7 @@ dependencies = [
 [[package]]
 name = "mlx-sys"
 version = "0.2.0"
+source = "git+https://github.com/nsaintot/mlx-rs-stemd?rev=e735cad30080cca1b91833c3d227ef9dd3dbea2c#e735cad30080cca1b91833c3d227ef9dd3dbea2c"
 dependencies = [
  "bindgen",
  "cc",
@@ -3653,6 +3656,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 [[package]]
 name = "stemd-core"
 version = "0.2.0"
+source = "git+https://github.com/nsaintot/stemd?tag=v0.2.0#8f5e143a18126d29b1e13aa01cf17020128579ce"
 dependencies = [
  "anyhow",
  "flacenc",
@@ -3669,6 +3673,7 @@ dependencies = [
 [[package]]
 name = "stemd-mlx"
 version = "0.2.0"
+source = "git+https://github.com/nsaintot/stemd?tag=v0.2.0#8f5e143a18126d29b1e13aa01cf17020128579ce"
 dependencies = [
  "anyhow",
  "mlx-rs",

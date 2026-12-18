@@ -62,7 +62,7 @@ pub fn deck_decode_ffmpeg(path: &Path, sr: Option<u32>) -> Result<Vec<f32>> {
 
     let mut child = cmd
         .spawn()
-        .with_context(|| format!("avvio di {} (ffmpeg installato?)", ffmpeg()))?;
+        .with_context(|| azm::trf!("avvio di {} (ffmpeg installato?)", "starting {} (is ffmpeg installed?)", ffmpeg()))?;
     let mut stderr = child.stderr.take().expect("stderr piped");
     let err_thread = std::thread::spawn(move || {
         let mut s = String::new();
@@ -78,17 +78,18 @@ pub fn deck_decode_ffmpeg(path: &Path, sr: Option<u32>) -> Result<Vec<f32>> {
     let status = child.wait()?;
     let err = err_thread.join().unwrap_or_default();
     if !status.success() {
-        bail!(
+        bail!(azm::trf!(
             "ffmpeg non riesce a decodificare {}: {}",
+            "ffmpeg cannot decode {}: {}",
             path.display(),
             err.trim()
-        );
+        ));
     }
     if bytes.len() % 8 != 0 {
-        bail!("ffmpeg: uscita troncata ({} byte) per {}", bytes.len(), path.display());
+        bail!(azm::trf!("ffmpeg: uscita troncata ({} byte) per {}", "ffmpeg: truncated output ({} bytes) for {}", bytes.len(), path.display()));
     }
     if bytes.is_empty() {
-        bail!("{}: nessun audio", path.display());
+        bail!(azm::trf!("{}: nessun audio", "{}: no audio", path.display()));
     }
     Ok(crate::proto::f32_from_le(&bytes))
 }
@@ -109,7 +110,7 @@ pub fn deck_decode(path: &Path, sr: Option<u32>) -> Result<Vec<f32>> {
     match symphonia_decode(path) {
         Ok((pcm, file_sr)) => {
             if pcm.is_empty() {
-                bail!("{}: nessun audio", path.display());
+                bail!(azm::trf!("{}: nessun audio", "{}: no audio", path.display()));
             }
             match sr {
                 Some(sr) if sr != file_sr => Ok(resample_poly_stereo(&pcm, file_sr, sr)),
@@ -117,9 +118,10 @@ pub fn deck_decode(path: &Path, sr: Option<u32>) -> Result<Vec<f32>> {
             }
         }
         Err(e) if ffmpeg_available() => deck_decode_ffmpeg(path, sr)
-            .with_context(|| format!("symphonia: {e:#}; anche ffmpeg fallisce")),
-        Err(e) => Err(e.context(format!(
+            .with_context(|| azm::trf!("symphonia: {e:#}; anche ffmpeg fallisce", "symphonia: {e:#}; ffmpeg fails too")),
+        Err(e) => Err(e.context(azm::trf!(
             "formato non supportato senza ffmpeg: {}",
+            "format not supported without ffmpeg: {}",
             path.display()
         ))),
     }
@@ -136,7 +138,7 @@ pub fn symphonia_decode(path: &Path) -> Result<(Vec<f32>, u32)> {
     use symphonia::core::meta::MetadataOptions;
     use symphonia::core::probe::Hint;
 
-    let file = std::fs::File::open(path).with_context(|| format!("apertura {}", path.display()))?;
+    let file = std::fs::File::open(path).with_context(|| azm::trf!("apertura {}", "opening {}", path.display()))?;
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
     let mut hint = Hint::new();
     if let Some(e) = path.extension().and_then(|e| e.to_str()) {
@@ -153,9 +155,9 @@ pub fn symphonia_decode(path: &Path) -> Result<(Vec<f32>, u32)> {
         .tracks()
         .iter()
         .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
-        .context("nessuna traccia audio")?
+        .context(azm::tr!("nessuna traccia audio", "no audio track"))?
         .clone();
-    let sr = track.codec_params.sample_rate.context("frequenza di campionamento sconosciuta")?;
+    let sr = track.codec_params.sample_rate.context(azm::tr!("frequenza di campionamento sconosciuta", "unknown sample rate"))?;
     let mut dec = symphonia::default::get_codecs().make(&track.codec_params, &DecoderOptions::default())?;
     let mut out = Vec::new();
     let mut buf: Option<SampleBuffer<f32>> = None;
@@ -163,7 +165,7 @@ pub fn symphonia_decode(path: &Path) -> Result<(Vec<f32>, u32)> {
         let pkt = match format.next_packet() {
             Ok(p) => p,
             Err(SErr::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
-            Err(SErr::ResetRequired) => bail!("flusso con cambio di formato"),
+            Err(SErr::ResetRequired) => bail!(azm::tr!("flusso con cambio di formato", "stream changes format")),
             Err(e) => return Err(e.into()),
         };
         if pkt.track_id() != track.id {
@@ -177,7 +179,7 @@ pub fn symphonia_decode(path: &Path) -> Result<(Vec<f32>, u32)> {
         let spec = *d.spec();
         let ch = spec.channels.count();
         if ch == 0 || ch > 2 {
-            bail!("{ch} canali (serve il downmix di ffmpeg)");
+            bail!(azm::trf!("{ch} canali (serve il downmix di ffmpeg)", "{ch} channels (needs ffmpeg's downmix)"));
         }
         let b = buf.get_or_insert_with(|| SampleBuffer::new(d.capacity() as u64, spec));
         if (b.capacity() as u64) < d.capacity() as u64 * ch as u64 {

@@ -27,7 +27,7 @@ pub struct Cancelled;
 
 impl std::fmt::Display for Cancelled {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("fermata dall'utente")
+        f.write_str(azm::tr!("fermata dall'utente", "stopped by the user"))
     }
 }
 
@@ -119,7 +119,7 @@ fn reader(stdout: std::process::ChildStdout, tx: std::sync::mpsc::Sender<Msg>) {
                 std::io::Read::read_exact(&mut r, &mut b)?;
                 Msg::Failed(String::from_utf8_lossy(&b).into_owned())
             } else {
-                Msg::Gone(format!("risposta sconosciuta {tag:?}"))
+                Msg::Gone(azm::trf!("risposta sconosciuta {tag:?}", "unknown reply {tag:?}"))
             })
         })();
         match msg {
@@ -129,7 +129,7 @@ fn reader(stdout: std::process::ChildStdout, tx: std::sync::mpsc::Sender<Msg>) {
                 }
             }
             Err(e) => {
-                let _ = tx.send(Msg::Gone(format!("processo di separazione terminato ({e})")));
+                let _ = tx.send(Msg::Gone(azm::trf!("processo di separazione terminato ({e})", "separation process ended ({e})")));
                 return;
             }
         }
@@ -164,15 +164,16 @@ impl Worker {
     }
 
     fn start(&mut self) -> Result<()> {
-        let exe = std::env::current_exe().context("percorso del programma")?;
+        let exe = std::env::current_exe().context(azm::tr!("percorso del programma", "program path"))?;
         let mut cmd = Command::new(exe);
         cmd.arg(CHILD_ARG).arg(&self.models).arg(&self.model);
+        cmd.env(azm::i18n::ENV, azm::i18n::code());
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         cmd.env_remove("AZSEP_FAULT");
         if let Some(f) = self.fault.take() {
             cmd.env("AZSEP_FAULT", f);
         }
-        let mut child = cmd.spawn().context("avvio del processo di separazione")?;
+        let mut child = cmd.spawn().context(azm::tr!("avvio del processo di separazione", "starting the separation process"))?;
         let stdin = BufWriter::with_capacity(1 << 20, child.stdin.take().expect("stdin"));
         let stdout = child.stdout.take().expect("stdout");
         let stderr = child.stderr.take().expect("stderr");
@@ -188,7 +189,7 @@ impl Worker {
                     if line.is_empty() {
                         continue;
                     }
-                    log(&format!("figlio: {line}"));
+                    log(&azm::trf!("figlio: {line}", "child: {line}"));
                     if let Ok(mut l) = last.lock() {
                         *l = line;
                     }
@@ -201,15 +202,15 @@ impl Worker {
             Ok(Msg::Failed(e) | Msg::Gone(e)) => {
                 let e = p.explain(e);
                 kill(&mut p);
-                bail!("il processo di separazione non parte: {e}");
+                bail!(azm::trf!("il processo di separazione non parte: {e}", "the separation process does not start: {e}"));
             }
             Ok(Msg::Done(_)) => {
                 kill(&mut p);
-                bail!("protocollo: risposta prima della richiesta");
+                bail!(azm::tr!("protocollo: risposta prima della richiesta", "protocol: reply before the request"));
             }
             Err(_) => {
                 kill(&mut p);
-                bail!("il processo di separazione non è pronto dopo {:?}", self.load_timeout);
+                bail!(azm::trf!("il processo di separazione non è pronto dopo {:?}", "the separation process is not ready after {:?}", self.load_timeout));
             }
         }
         self.proc = Some(p);
@@ -244,10 +245,10 @@ impl Worker {
     /// Separa `pcm` (interleaved stereo 44,1 kHz). Riprova con un figlio nuovo dopo ogni errore.
     pub fn separate(&mut self, pcm: &[f32]) -> Result<Separated> {
         if pcm.is_empty() || pcm.len() % 2 != 0 {
-            bail!("PCM vuoto o non stereo");
+            bail!(azm::tr!("PCM vuoto o non stereo", "empty or non-stereo PCM"));
         }
         let frames = (pcm.len() / 2) as u64;
-        let mut last = anyhow!("nessun tentativo");
+        let mut last = anyhow!(azm::tr!("nessun tentativo", "no attempt"));
         for attempt in 1..=self.tries {
             if self.cancelled() {
                 return Err(Cancelled.into());
@@ -255,7 +256,7 @@ impl Worker {
             if !self.alive() || self.count >= self.recycle {
                 self.stop();
                 if let Err(e) = self.start() {
-                    (self.log)(&format!("separazione: tentativo {attempt}: {e:#}"));
+                    (self.log)(&azm::trf!("separazione: tentativo {attempt}: {e:#}", "separation: attempt {attempt}: {e:#}"));
                     last = e;
                     continue;
                 }
@@ -272,8 +273,9 @@ impl Worker {
                     return Err(e);
                 }
                 Err(e) => {
-                    (self.log)(&format!(
-                        "separazione: tentativo {attempt} fallito ({e:#}): nuovo processo GPU"
+                    (self.log)(&azm::trf!(
+                        "separazione: tentativo {attempt} fallito ({e:#}): nuovo processo GPU",
+                        "separation: attempt {attempt} failed ({e:#}): new GPU process"
                     ));
                     last = e;
                     if let Some(mut p) = self.proc.take() {
@@ -282,11 +284,11 @@ impl Worker {
                 }
             }
         }
-        Err(last.context(format!("separazione fallita dopo {} tentativi", self.tries)))
+        Err(last.context(azm::trf!("separazione fallita dopo {} tentativi", "separation failed after {} attempts", self.tries)))
     }
 
     fn request(&mut self, pcm: &[f32], frames: u64) -> Result<Separated> {
-        let p = self.proc.as_mut().context("nessun processo")?;
+        let p = self.proc.as_mut().context(azm::tr!("nessun processo", "no process"))?;
         p.stdin.write_all(REQUEST)?;
         p.stdin.write_all(&frames.to_le_bytes())?;
         proto::write_f32s(&mut p.stdin, pcm)?;
@@ -304,14 +306,14 @@ impl Worker {
         };
         match got {
             Ok(Msg::Done(s)) if s.frames as u64 == frames => Ok(s),
-            Ok(Msg::Done(s)) => bail!("risposta con {} frame invece di {frames}", s.frames),
+            Ok(Msg::Done(s)) => bail!(azm::trf!("risposta con {} frame invece di {frames}", "reply with {} frames instead of {frames}", s.frames)),
             Ok(Msg::Failed(e)) => bail!("{e}"),
             Ok(Msg::Gone(e)) => bail!("{}", p.explain(e)),
-            Ok(Msg::Ready) => bail!("protocollo: READY inatteso"),
+            Ok(Msg::Ready) => bail!(azm::tr!("protocollo: READY inatteso", "protocol: unexpected READY")),
             Err(RecvTimeoutError::Timeout) => {
-                bail!("nessuna risposta in {} s", self.timeout.as_secs())
+                bail!(azm::trf!("nessuna risposta in {} s", "no reply in {} s", self.timeout.as_secs()))
             }
-            Err(RecvTimeoutError::Disconnected) => bail!("processo di separazione sparito"),
+            Err(RecvTimeoutError::Disconnected) => bail!(azm::tr!("processo di separazione sparito", "separation process gone")),
         }
     }
 }

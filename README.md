@@ -80,7 +80,8 @@ the tracks on your rekordbox USB stick.
   them (only new or changed sets, atomic writes), and can also install the deck module set
   (`MODS/`), keeping your SSH key and settings and backing up the old set.
 - Stop / Continue at any time; the queue survives restarts.
-- The interface is in Italian for now.
+- Interface in English or Italian: **ITA / ENG** switch at the top of the window
+  (command line: `--lang en|it`).
 
 ### Build it
 

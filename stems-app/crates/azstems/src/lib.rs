@@ -6,6 +6,16 @@ pub mod jobs;
 pub mod library;
 pub mod stick;
 
+/// Phrase that confirms writing to a real stick (GUI and command line), in the current language.
+pub fn confirm_phrase() -> &'static str {
+    azm::tr!("SCRIVI SULLA CHIAVETTA", "WRITE TO STICK")
+}
+
+/// Either language's phrase is accepted.
+pub fn is_confirm(s: &str) -> bool {
+    matches!(s.trim(), "SCRIVI SULLA CHIAVETTA" | "WRITE TO STICK")
+}
+
 /// `n` byte casuali in esadecimale (nomi di staging), da /dev/urandom.
 pub fn rand_hex(n: usize) -> String {
     use std::io::Read;

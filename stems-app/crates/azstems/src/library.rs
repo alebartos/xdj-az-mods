@@ -12,6 +12,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use azm::{tr, trf};
 use serde::Serialize;
 
 pub const DB_REL: &str = "PIONEER/rekordbox/exportLibrary.db";
@@ -77,7 +78,7 @@ fn b85decode(s: &[u8]) -> Result<Vec<u8>> {
         for &c in ch {
             let v = val[c as usize];
             if v == 255 {
-                bail!("base85 non valido");
+                bail!(tr!("base85 non valido", "invalid base85"));
             }
             acc = acc * 85 + u64::from(v);
         }
@@ -174,11 +175,11 @@ fn open_copy(root: &Path, tmp_dir: &Path) -> Result<(rusqlite::Connection, PathB
     let d = tmp_dir.join(format!("rbusb-{}-{}", std::process::id(), crate::rand_hex(4)));
     fs::create_dir_all(&d)?;
     let dst = d.join("exportLibrary.db");
-    fs::copy(&src, &dst).with_context(|| format!("copia di {}", src.display()))?;
+    fs::copy(&src, &dst).with_context(|| trf!("copia di {}", "copying {}", src.display()))?;
     let c = rusqlite::Connection::open_with_flags(&dst, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     c.pragma_update(None, "key", db_key()?)?;
     c.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(()))
-        .context("libreria rekordbox non leggibile (chiave o formato)")?;
+        .context(tr!("libreria rekordbox non leggibile (chiave o formato)", "rekordbox library not readable (key or format)"))?;
     Ok((c, d))
 }
 

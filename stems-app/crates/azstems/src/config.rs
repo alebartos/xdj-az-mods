@@ -33,6 +33,8 @@ fn defaults() -> Map<String, Value> {
         // "test" = specchio per chiavetta in <data>/test-sticks (predefinito, sicuro);
         // "real" = la chiavetta stessa (serve conferma esplicita)
         "write_mode": "test",
+        // interface language: "en" | "it"
+        "lang": "en",
         "engine": "stemd_fast",
         // "fast" = htdemucs (~10x tempo reale) | "quality" = BS-RoFormer (~2x, più pulito)
         "profile": "fast",
