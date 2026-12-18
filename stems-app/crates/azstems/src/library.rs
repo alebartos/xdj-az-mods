@@ -288,7 +288,8 @@ fn build_tree(mut pls: HashMap<i64, Playlist>) -> Vec<Playlist> {
 
 fn set_status(tracks: &mut HashMap<i64, Track>, stems_root: &Path) {
     let mut entries: HashMap<String, PathBuf> = HashMap::new();
-    if let Some(sd) = stems_dir(stems_root) {
+    let sd = stems_dir(stems_root);
+    if let Some(sd) = &sd {
         for e in fs::read_dir(sd).into_iter().flatten().flatten() {
             let n = e.file_name().to_string_lossy().into_owned();
             if !n.starts_with('.') && e.path().is_dir() {
@@ -302,8 +303,18 @@ fn set_status(tracks: &mut HashMap<i64, Track>, stems_root: &Path) {
             continue;
         };
         for name in [folder, format!("{}_", t.key), format!("{}-{}", t.key, crc_suffix(&t.path))] {
-            let Some(d) = entries.get(&name.to_lowercase()) else { continue };
-            let files: Vec<String> = fs::read_dir(d)
+            // macOS elenca i nomi accentati in forma scomposta (NFD), rekordbox li ha composti (NFC):
+            // se l'elenco non li trova, si apre il percorso, che il filesystem risolve comunque
+            let direct = sd.as_ref().map(|sd| sd.join(&name)).filter(|p| p.is_dir());
+            let Some(d) = entries.get(&name.to_lowercase()).cloned().or(direct) else { continue };
+            // cartella di un'altra canzone con lo stesso nome file (il set giusto è nella variante -crc)
+            let src = fs::read(d.join("source.json")).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+            if let Some(file) = src.as_ref().and_then(|v| v.get("file")?.as_str())
+                && file.to_lowercase() != t.path.trim_start_matches('/').to_lowercase()
+            {
+                continue;
+            }
+            let files: Vec<String> = fs::read_dir(&d)
                 .map(|r| r.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect())
                 .unwrap_or_default();
             let azm = files.iter().find(|f| f.to_lowercase() == MASK_FILE);

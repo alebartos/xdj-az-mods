@@ -125,9 +125,11 @@ pub fn write_set(stick: &Path, track_rel: &str, track_abs: &Path, azm: &[u8], fp
         .map(|n| (n.to_lowercase(), n))
         .collect();
     let alt = format!("{key}-{}", crc_suffix(track_rel));
-    let target = match existing.get(&base.to_lowercase()) {
+    // nomi accentati: l'elenco di macOS è NFD, `base` NFC; il percorso diretto li trova comunque
+    let found = existing.get(&base.to_lowercase()).cloned().or_else(|| root.join(&base).is_dir().then(|| base.clone()));
+    let target = match found {
         None => base,
-        Some(e0) if same_song(&root.join(e0), track_rel, size) != Some(false) => e0.clone(),
+        Some(e0) if same_song(&root.join(&e0), track_rel, size) != Some(false) => e0,
         Some(_) => existing.get(&alt.to_lowercase()).cloned().unwrap_or(alt),
     };
     let files: [(String, Vec<u8>); 2] = [
