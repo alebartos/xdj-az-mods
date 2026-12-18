@@ -293,6 +293,8 @@ struct App {
     jobs: Vec<Map<String, Value>>,
     /// set nell'archivio degli stem
     archived: i64,
+    /// chiavette già contate in questo collegamento (archivio: presenza delle canzoni)
+    visited: HashSet<PathBuf>,
     log: Vec<String>,
     last_poll: Instant,
     last_done: f64,
@@ -346,7 +348,7 @@ impl App {
             cfg, q, worker_err,
             usbs: Vec::new(), usb: None, last_scan: long_ago,
             lib: None, loading: None, lib_err: None, cur: None, collapsed: HashSet::new(), sel: HashSet::new(),
-            jobs: Vec::new(), archived: 0, log: Vec::new(), last_poll: long_ago, last_done: 0.0,
+            jobs: Vec::new(), archived: 0, visited: HashSet::new(), log: Vec::new(), last_poll: long_ago, last_done: 0.0,
             settings_open: false, s_mode: String::new(), s_confirm: String::new(), s_err: None,
             confirm_redo: false, notice: None, profile_now, real_now, demo_paused: None,
             export: None, export_confirm: String::new(),
@@ -362,6 +364,8 @@ impl App {
         let u = library::find_usbs();
         if u != self.usbs {
             self.usbs = u;
+            let now = self.usbs.clone();
+            self.visited.retain(|r| now.contains(r)); // staccata: il prossimo collegamento conta
             if self.usb.as_ref().is_none_or(|x| !self.usbs.contains(x)) {
                 self.usb = self.usbs.first().cloned();
                 self.load_lib();
@@ -398,6 +402,22 @@ impl App {
                     if self.lib.as_ref().is_none_or(|o| o.root != l.root) {
                         self.cur = None;
                         self.sel.clear();
+                    }
+                    if self.visited.insert(l.root.clone()) {
+                        let seen: Vec<jobs::SeenTrack> = l
+                            .tracks
+                            .values()
+                            .map(|t| jobs::SeenTrack { rel: t.path.clone(), size: t.size, folder: t.folder.clone() })
+                            .collect();
+                        let (q, root, mirror) = (q.clone(), l.root.clone(), stems_root(&self.cfg, &l.root));
+                        std::thread::spawn(move || match q.archive_visit(&root, &mirror, &seen) {
+                            Ok((linked, gone)) => q.log(&trf!(
+                                "archivio: {} collegata ({linked} set riconosciuti, {gone} tolti perché non più usati)",
+                                "archive: {} connected ({linked} sets recognised, {gone} removed as no longer used)",
+                                root.display()
+                            )),
+                            Err(e) => q.log(&trf!("archivio: {e:#}", "archive: {e:#}")),
+                        });
                     }
                     self.lib = Some(l);
                     self.lib_err = None;

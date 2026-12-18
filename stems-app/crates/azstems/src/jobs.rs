@@ -29,7 +29,53 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS jobs(
 CREATE TABLE IF NOT EXISTS archive(
  file TEXT PRIMARY KEY, sha256 TEXT UNIQUE, fp TEXT, size INTEGER, name TEXT, engine TEXT, created TEXT,
  kb REAL, added REAL);
-CREATE INDEX IF NOT EXISTS archive_fp ON archive(fp)";
+CREATE INDEX IF NOT EXISTS archive_fp ON archive(fp);
+CREATE TABLE IF NOT EXISTS archive_link(
+ file TEXT, stick TEXT, track_rel TEXT, size INTEGER, misses INTEGER DEFAULT 0, PRIMARY KEY(file, stick));
+CREATE TABLE IF NOT EXISTS archive_stick(stick TEXT PRIMARY KEY, name TEXT, visits INTEGER, last REAL)";
+
+/// Collegamenti di fila in cui una canzone manca da una chiavetta che l'aveva: raggiunto su
+/// tutte le chiavette che l'hanno avuta, il set esce dall'archivio.
+pub const ARCHIVE_MISSES: i64 = 5;
+
+/// Identità di una chiavetta: l'UUID del volume (due chiavette possono avere lo stesso nome),
+/// altrimenti il nome. Messa in cache per percorso di montaggio.
+pub fn stick_id(root: &Path) -> String {
+    static CACHE: std::sync::LazyLock<Mutex<std::collections::HashMap<PathBuf, String>>> =
+        std::sync::LazyLock::new(Default::default);
+    if let Some(v) = CACHE.lock().unwrap().get(root) {
+        return v.clone();
+    }
+    use std::os::unix::fs::MetadataExt;
+    let dev = |p: &Path| fs::metadata(p).map(|m| m.dev()).ok();
+    let mount_point = root.parent().is_some_and(|up| dev(root).is_some() && dev(root) != dev(up));
+    let uuid = (!mount_point).then_some(None).unwrap_or_else(|| std::process::Command::new("/usr/sbin/diskutil")
+        .arg("info")
+        .arg(root)
+        .output()
+        .ok()
+        .and_then(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .find_map(|l| l.trim().strip_prefix("Volume UUID:").map(|u| u.trim().to_owned()))
+        })
+        .filter(|u| !u.is_empty()));
+    let id = match uuid {
+        Some(u) => format!("uuid:{u}"),
+        None => format!("name:{}", root.file_name().unwrap_or_default().to_string_lossy()),
+    };
+    CACHE.lock().unwrap().insert(root.to_path_buf(), id.clone());
+    id
+}
+
+/// Una traccia della libreria di una chiavetta, per [`Queue::archive_visit`].
+pub struct SeenTrack {
+    /// relativo alla chiavetta, con o senza `/` iniziale
+    pub rel: String,
+    pub size: i64,
+    /// cartella di stem della traccia (se il nome può averne)
+    pub folder: Option<String>,
+}
 
 /// SHA-256 dell'intero file, in esadecimale.
 pub fn sha256_file(path: &Path) -> Result<String> {
@@ -439,6 +485,7 @@ impl Queue {
             src_sha = Some(sha.clone());
             if let Some((data, engine, created)) = self.archive_get(&sha, fp) {
                 let out = self.write_out(&stick_p, &name, &rel, &src, &data, fp)?;
+                self.archive_link_job(&sha, &stick_p, &rel, &src);
                 let day = created.get(..10).unwrap_or("");
                 self.set(id, &[
                     ("state", "done".into()),
@@ -471,7 +518,11 @@ impl Queue {
             Some(s) => Ok(s),
             None => sha256_file(&track), // Rifai: la copia di lavoro è lo stesso file
         };
-        if let Err(e) = sha.and_then(|sha| self.archive_put(Some(&sha), fp, &data, &key, prof.desc)) {
+        if let Err(e) = sha.and_then(|sha| {
+            self.archive_put(Some(&sha), fp, &data, &key, prof.desc)?;
+            self.archive_link_job(&sha, &stick_p, &rel, &track);
+            Ok(())
+        }) {
             self.log(&trf!("archivio: {e:#}", "archive: {e:#}"));
         }
         let _ = fs::remove_dir_all(self.tmp(id));
@@ -588,6 +639,96 @@ impl Queue {
         Ok(())
     }
 
+    /// La traccia `rel` della chiavetta `stick_p` usa il set archiviato con SHA-256 `sha`.
+    fn archive_link_job(&self, sha: &str, stick_p: &str, rel: &str, track: &Path) {
+        let size = fs::metadata(track).map(|m| m.len() as i64).unwrap_or(0);
+        let sid = stick_id(Path::new(stick_p));
+        let c = self.db.lock().unwrap();
+        let _ = c.execute(
+            "INSERT OR REPLACE INTO archive_link(file, stick, track_rel, size, misses)
+             SELECT file, ?, ?, ?, 0 FROM archive WHERE sha256=?",
+            params![sid, rel.trim_start_matches('/'), size, sha],
+        );
+    }
+
+    /// Un collegamento della chiavetta `root` (da chiamare una volta per collegamento, con la sua
+    /// libreria). Collega all'archivio le tracce che hanno già un set sulla chiavetta o nel suo
+    /// specchio di prova `mirror` (impronta da source.json), segna presenti/assenti le tracce già
+    /// collegate e toglie dall'archivio i set assenti da [`ARCHIVE_MISSES`] collegamenti di fila
+    /// su tutte le chiavette che li hanno avuti. Ritorna (collegati ora, tolti).
+    pub fn archive_visit(&self, root: &Path, mirror: &Path, tracks: &[SeenTrack]) -> Result<(usize, usize)> {
+        let sid = stick_id(root);
+        let name = root.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let norm = |r: &str| r.trim_start_matches('/').to_owned();
+        let present: std::collections::HashSet<(String, i64)> = tracks.iter().map(|t| (norm(&t.rel), t.size)).collect();
+        // set già sulla chiavetta (o nello specchio): impronta da source.json
+        let mut found: Vec<(String, String, i64)> = Vec::new(); // (fp, rel, size)
+        for t in tracks {
+            let Some(folder) = &t.folder else { continue };
+            for base in [root, mirror] {
+                let Some(stems) = crate::library::stems_dir(base) else { continue };
+                let Ok(b) = fs::read(stems.join(folder).join("source.json")) else { continue };
+                let Ok(v) = serde_json::from_slice::<Value>(&b) else { continue };
+                let file = v.get("file").and_then(Value::as_str).unwrap_or("");
+                let size = v.get("size").and_then(Value::as_i64).unwrap_or(-1);
+                let fp = v.get("fp").and_then(Value::as_str).and_then(|s| s.strip_prefix("fnv1a64:"));
+                if let Some(fp) = fp
+                    && norm(file) == norm(&t.rel)
+                    && size == t.size
+                {
+                    found.push((fp.to_owned(), norm(&t.rel), size));
+                    break;
+                }
+            }
+        }
+        let mut c = self.db.lock().unwrap();
+        let tx = c.transaction()?;
+        tx.execute(
+            "INSERT INTO archive_stick(stick, name, visits, last) VALUES (?, ?, 1, ?)
+             ON CONFLICT(stick) DO UPDATE SET name=excluded.name, visits=visits+1, last=excluded.last",
+            params![sid, name, now()],
+        )?;
+        // presenti / assenti fra le tracce già collegate a questa chiavetta
+        let links: Vec<(String, String, i64)> = tx
+            .prepare("SELECT file, track_rel, size FROM archive_link WHERE stick=?")?
+            .query_map([&sid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .flatten()
+            .collect();
+        for (file, rel, size) in &links {
+            let here = present.contains(&(rel.clone(), *size));
+            tx.execute(
+                if here { "UPDATE archive_link SET misses=0 WHERE file=? AND stick=?" } else { "UPDATE archive_link SET misses=misses+1 WHERE file=? AND stick=?" },
+                params![file, sid],
+            )?;
+        }
+        let mut linked = 0;
+        for (fp, rel, size) in &found {
+            linked += tx.execute(
+                "INSERT OR REPLACE INTO archive_link(file, stick, track_rel, size, misses)
+                 SELECT file, ?, ?, ?, 0 FROM archive WHERE fp=?",
+                params![sid, rel, size, fp],
+            )?;
+        }
+        // via dall'archivio: collegato ad almeno una chiavetta e assente da tutte
+        let gone: Vec<String> = tx
+            .prepare(
+                "SELECT file FROM archive_link GROUP BY file HAVING min(misses) >= ?",
+            )?
+            .query_map([ARCHIVE_MISSES], |r| r.get(0))?
+            .flatten()
+            .collect();
+        for f in &gone {
+            tx.execute("DELETE FROM archive_link WHERE file=?", [f])?;
+            tx.execute("DELETE FROM archive WHERE file=?", [f])?;
+        }
+        tx.commit()?;
+        drop(c);
+        for f in &gone {
+            let _ = fs::remove_file(self.archive_dir().join(f));
+        }
+        Ok((linked, gone.len()))
+    }
+
     /// Numero di set nell'archivio.
     pub fn archive_count(&self) -> i64 {
         self.db.lock().unwrap().query_row("SELECT count(*) FROM archive", [], |r| r.get(0)).unwrap_or(0)
@@ -666,3 +807,59 @@ mod archive_tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 }
+
+#[cfg(test)]
+mod visit_tests {
+    use super::*;
+
+    fn fake_azm(fp: u64) -> Vec<u8> {
+        let mut d = vec![0u8; 80];
+        d[..8].copy_from_slice(b"AZMASK\0\x01");
+        d[32..40].copy_from_slice(&fp.to_le_bytes());
+        d
+    }
+
+    fn stick_with_set(root: &Path, folder: &str, rel: &str, size: i64, fp: u64) {
+        let d = root.join("STEMS").join(folder);
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("source.json"), format!(r#"{{"file": "{rel}", "size": {size}, "mtime": 0, "fp": "fnv1a64:{fp:016x}"}}"#)).unwrap();
+    }
+
+    #[test]
+    fn removed_only_when_missing_from_every_stick() {
+        let dir = crate::config::project_dir().join("target/test-tmp").join(format!("visit-{}", crate::rand_hex(4)));
+        fs::create_dir_all(dir.join("logs")).unwrap();
+        let q = Queue::open(Config::new(Some(&dir))).unwrap();
+        let (a, b) = (dir.join("STICK_A"), dir.join("STICK_B"));
+        q.archive_put(Some("s1"), 1, &fake_azm(1), "song1", "fast").unwrap();
+        q.archive_put(Some("s2"), 2, &fake_azm(2), "song2", "fast").unwrap();
+        // song1 on both sticks, song2 only on A
+        stick_with_set(&a, "song1", "Contents/song1.mp3", 100, 1);
+        stick_with_set(&a, "song2", "Contents/song2.mp3", 200, 2);
+        stick_with_set(&b, "song1", "Contents/song1.mp3", 100, 1);
+        let t = |rel: &str, size: i64, folder: &str| SeenTrack { rel: format!("/{rel}"), size, folder: Some(folder.into()) };
+        assert_eq!(q.archive_visit(&a, &a, &[t("Contents/song1.mp3", 100, "song1"), t("Contents/song2.mp3", 200, "song2")]).unwrap(), (2, 0));
+        assert_eq!(q.archive_visit(&b, &b, &[t("Contents/song1.mp3", 100, "song1")]).unwrap(), (1, 0));
+        // both songs deleted from A; B still has song1
+        for k in 1..=ARCHIVE_MISSES {
+            let (_, gone) = q.archive_visit(&a, &a, &[]).unwrap();
+            assert_eq!(gone, usize::from(k == ARCHIVE_MISSES), "visit {k}");
+        }
+        assert!(q.archive_get("s2", 2).is_none(), "song2: gone from its only stick");
+        assert!(q.archive_get("s1", 1).is_some(), "song1: still on B");
+        // B loses it too
+        for _ in 0..ARCHIVE_MISSES {
+            q.archive_visit(&b, &b, &[]).unwrap();
+        }
+        assert!(q.archive_get("s1", 1).is_none());
+        assert!(!dir.join("archive/s1.azm").exists());
+        // a set never seen on a stick stays
+        q.archive_put(Some("s3"), 3, &fake_azm(3), "song3", "fast").unwrap();
+        for _ in 0..ARCHIVE_MISSES {
+            q.archive_visit(&a, &a, &[]).unwrap();
+        }
+        assert!(q.archive_get("s3", 3).is_some());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
