@@ -9,10 +9,10 @@ edition = "2024"
 rust-version = "1.89"
 publish = false
 
-# The same patched MLX that stemd v0.2.0 uses (submodule vendor/mlx-rs-stemd of stemd).
+# The same patched MLX that stemd v0.2.0 uses (its vendor/mlx-rs-stemd submodule commit).
 [patch.crates-io]
-mlx-sys = { git = "https://github.com/nsaintot/stemd", tag = "v0.2.0" }
-mlx-rs = { git = "https://github.com/nsaintot/stemd", tag = "v0.2.0" }
+mlx-sys = { git = "https://github.com/nsaintot/mlx-rs-stemd", rev = "e735cad30080cca1b91833c3d227ef9dd3dbea2c" }
+mlx-rs = { git = "https://github.com/nsaintot/mlx-rs-stemd", rev = "e735cad30080cca1b91833c3d227ef9dd3dbea2c" }
 # Export MP3 di stemd-core non usato: stub senza LAME (vedi vendor/mp3lame-encoder-stub).
 mp3lame-encoder = { path = "vendor/mp3lame-encoder-stub" }
 # Decoder MP3 senza taglio a ±1 (vedi vendor/README.md).
