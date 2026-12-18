@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS archive(
  file TEXT PRIMARY KEY, sha256 TEXT UNIQUE, fp TEXT, size INTEGER, name TEXT, engine TEXT, created TEXT,
  kb REAL, added REAL, keep INTEGER DEFAULT 0);
 CREATE INDEX IF NOT EXISTS archive_fp ON archive(fp);
+CREATE INDEX IF NOT EXISTS jobs_track ON jobs(stick, track_rel);
 CREATE TABLE IF NOT EXISTS archive_link(
  file TEXT, stick TEXT, track_rel TEXT, size INTEGER, misses INTEGER DEFAULT 0, PRIMARY KEY(file, stick));
 CREATE TABLE IF NOT EXISTS archive_stick(stick TEXT PRIMARY KEY, name TEXT, visits INTEGER, last REAL)";
@@ -274,7 +275,9 @@ impl Queue {
         let t = now();
         let mut added = 0;
         {
-            let c = self.db.lock().unwrap();
+            // una sola transazione: un commit per traccia bloccava la finestra ~5 s con 5000 tracce
+            let mut c = self.db.lock().unwrap();
+            let c = c.transaction()?;
             for tr in tracks {
                 let exists: bool = c
                     .prepare_cached("SELECT 1 FROM jobs WHERE stick=? AND track_rel=? AND state NOT IN ('done','error')")?
@@ -289,6 +292,7 @@ impl Queue {
                 )?;
                 added += 1;
             }
+            c.commit()?;
         }
         self.log(&trf!("accodate {added} tracce da {stick_name} (motore {}, rifai={force})", "queued {added} tracks from {stick_name} (engine {}, redo={force})", profile(&self.cfg).engine));
         Ok(added)
