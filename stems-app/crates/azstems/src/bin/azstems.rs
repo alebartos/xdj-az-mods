@@ -9,6 +9,8 @@
 //!   azstems [--data DIR] export <stick> [--write --confirm "WRITE TO STICK"] [--mods]
 //!                         copies the sets made in test mode to the stick (without --write: list only);
 //!                         --mods also installs the AZ-MODS module set (MODS/, the old one in MODS.old-*)
+//!   azstems [--data DIR] archive-import <stick>
+//!                         puts the sets already on the stick into the stems archive
 //!   --lang sets the interface language and saves it (ITA / ENG).
 
 use std::path::{Path, PathBuf};
@@ -191,6 +193,23 @@ fn main() -> Result<()> {
             }
             q.log(&trf!("copia sulla chiavetta {}: {ok} set copiati, {err} errori", "copy to stick {}: {ok} sets copied, {err} errors", stick.display()));
             println!("{}", trf!("copiati {ok}, errori {err}", "copied {ok}, errors {err}"));
+        }
+        Some("archive-import") if a.len() >= 2 => {
+            let root = PathBuf::from(&a[1]);
+            let (tracks, _) = library::load(&root, &stems_root(&cfg, &root), &tmp)?;
+            let seen: Vec<azstems::jobs::SeenTrack> = tracks
+                .values()
+                .map(|t| azstems::jobs::SeenTrack { rel: t.path.clone(), size: t.size, folder: t.folder.clone() })
+                .collect();
+            let q = Queue::open(cfg.clone())?;
+            let before = q.archive_count();
+            let (imported, linked) = q.archive_import_stick(&root, &stems_root(&cfg, &root), &seen)?;
+            println!("{}", trf!(
+                "{} tracce · importati {imported} set · {linked} collegati alla chiavetta · archivio {before} -> {} set",
+                "{} tracks · imported {imported} sets · {linked} linked to the stick · archive {before} -> {} sets",
+                tracks.len(),
+                q.archive_count()
+            ));
         }
         Some("write-set") if a.len() == 5 => {
             // prova: write-set <chiavetta> <percorso relativo> <traccia> <file.azm>

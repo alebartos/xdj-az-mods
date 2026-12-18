@@ -82,6 +82,8 @@ the tracks on your rekordbox USB stick.
 - **Stems archive**: every `stems.azm` it makes is kept on the Mac, indexed by the SHA-256
   of the audio file. The same file on another stick reuses it instantly (no separation);
   **Redo** separates again and replaces it.
+  Sets already on a stick (made earlier or on another Mac) are copied into the archive when
+  the stick is connected, or at once with `azstems archive-import <stick>`.
   When a song has been missing for 5 connections in a row from every stick that ever had it
   (sticks told apart by volume UUID), the **Archive** page proposes deleting its set; you choose
   what to delete or keep.

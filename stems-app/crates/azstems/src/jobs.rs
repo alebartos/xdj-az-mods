@@ -679,27 +679,9 @@ impl Queue {
         let sid = stick_id(root);
         let name = root.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let norm = |r: &str| r.trim_start_matches('/').to_owned();
-        let present: std::collections::HashSet<(String, i64)> = tracks.iter().map(|t| (norm(&t.rel), t.size)).collect();
-        // set già sulla chiavetta (o nello specchio): impronta da source.json
-        let mut found: Vec<(String, String, i64)> = Vec::new(); // (fp, rel, size)
-        for t in tracks {
-            let Some(folder) = &t.folder else { continue };
-            for base in [root, mirror] {
-                let Some(stems) = crate::library::stems_dir(base) else { continue };
-                let Ok(b) = fs::read(stems.join(folder).join("source.json")) else { continue };
-                let Ok(v) = serde_json::from_slice::<Value>(&b) else { continue };
-                let file = v.get("file").and_then(Value::as_str).unwrap_or("");
-                let size = v.get("size").and_then(Value::as_i64).unwrap_or(-1);
-                let fp = v.get("fp").and_then(Value::as_str).and_then(|s| s.strip_prefix("fnv1a64:"));
-                if let Some(fp) = fp
-                    && norm(file) == norm(&t.rel)
-                    && size == t.size
-                {
-                    found.push((fp.to_owned(), norm(&t.rel), size));
-                    break;
-                }
-            }
-        }
+        // solo il percorso: fileSize nel DB di rekordbox può restare vecchio dopo una modifica ai tag
+        let present: std::collections::HashSet<String> = tracks.iter().map(|t| norm(&t.rel)).collect();
+        let (found, _) = self.archive_import(root, mirror, tracks);
         let mut c = self.db.lock().unwrap();
         let tx = c.transaction()?;
         tx.execute(
@@ -713,8 +695,8 @@ impl Queue {
             .query_map([&sid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
             .flatten()
             .collect();
-        for (file, rel, size) in &links {
-            let here = present.contains(&(rel.clone(), *size));
+        for (file, rel, _) in &links {
+            let here = present.contains(rel);
             tx.execute(
                 if here { "UPDATE archive_link SET misses=0 WHERE file=? AND stick=?" } else { "UPDATE archive_link SET misses=misses+1 WHERE file=? AND stick=?" },
                 params![file, sid],
@@ -731,6 +713,80 @@ impl Queue {
         tx.commit()?;
         drop(c);
         Ok((linked, self.archive_unused().len()))
+    }
+
+    /// Set già sulla chiavetta `root` o nel suo specchio `mirror` (impronta da source.json, che deve
+    /// corrispondere al percorso della traccia nella libreria; la dimensione no, perché fileSize nel
+    /// DB di rekordbox può restare vecchio dopo una modifica ai tag). Quelli della chiavetta
+    /// che l'archivio non ha vengono copiati nell'archivio (senza SHA-256: lo ricevono al primo
+    /// riuso). Ritorna (impronta, percorso, dimensione) dei set trovati e quanti ne ha importati.
+    pub fn archive_import(&self, root: &Path, mirror: &Path, tracks: &[SeenTrack]) -> (Vec<(String, String, i64)>, usize) {
+        let norm = |r: &str| r.trim_start_matches('/').to_owned();
+        let mut found: Vec<(String, String, i64)> = Vec::new(); // (fp, rel, size)
+        let mut imported = 0;
+        for t in tracks {
+            let Some(folder) = &t.folder else { continue };
+            for base in [root, mirror] {
+                let Some(stems) = crate::library::stems_dir(base) else { continue };
+                let Ok(b) = fs::read(stems.join(folder).join("source.json")) else { continue };
+                let Ok(v) = serde_json::from_slice::<Value>(&b) else { continue };
+                let file = v.get("file").and_then(Value::as_str).unwrap_or("");
+                let size = v.get("size").and_then(Value::as_i64).unwrap_or(-1);
+                let fp = v.get("fp").and_then(Value::as_str).and_then(|s| s.strip_prefix("fnv1a64:"));
+                if let Some(fp) = fp
+                    && norm(file) == norm(&t.rel)
+                {
+                    let known: bool = self
+                        .db
+                        .lock()
+                        .unwrap()
+                        .query_row("SELECT count(*) FROM archive WHERE fp=?", [fp], |r| r.get::<_, i64>(0))
+                        .map(|n| n > 0)
+                        .unwrap_or(true);
+                    if !known
+                        && let Ok(data) = fs::read(stems.join(folder).join(stick::AZM_NAME))
+                        && azm_header_fp(&data).map(|h| format!("{h:016x}")).as_deref() == Some(fp)
+                        && self.archive_put(None, u64::from_str_radix(fp, 16).unwrap_or(0), &data, folder, "").is_ok()
+                    {
+                        imported += 1;
+                    }
+                    found.push((fp.to_owned(), norm(&t.rel), size));
+                    break;
+                }
+            }
+        }
+        if imported > 0 {
+            self.log(&trf!(
+                "archivio: importati {imported} set già fatti da {}",
+                "archive: imported {imported} existing sets from {}",
+                root.display()
+            ));
+        }
+        (found, imported)
+    }
+
+    /// Importa nell'archivio i set già sulla chiavetta e li collega a lei, senza contare un
+    /// collegamento (riga di comando `archive-import`). Ritorna (importati, collegati).
+    pub fn archive_import_stick(&self, root: &Path, mirror: &Path, tracks: &[SeenTrack]) -> Result<(usize, usize)> {
+        let sid = stick_id(root);
+        let (found, imported) = self.archive_import(root, mirror, tracks);
+        let name = root.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let mut c = self.db.lock().unwrap();
+        let tx = c.transaction()?;
+        tx.execute(
+            "INSERT INTO archive_stick(stick, name, visits, last) VALUES (?, ?, 0, ?) ON CONFLICT(stick) DO UPDATE SET name=excluded.name",
+            params![sid, name, now()],
+        )?;
+        let mut linked = 0;
+        for (fp, rel, size) in &found {
+            linked += tx.execute(
+                "INSERT OR REPLACE INTO archive_link(file, stick, track_rel, size, misses)
+                 SELECT file, ?, ?, ?, 0 FROM archive WHERE fp=?",
+                params![sid, rel, size, fp],
+            )?;
+        }
+        tx.commit()?;
+        Ok((imported, linked))
     }
 
     /// Set proposti per l'eliminazione (non tenuti dall'utente), dal più grande.
@@ -918,6 +974,26 @@ mod visit_tests {
         assert!(q.archive_get("s2", 2).is_none());
         assert!(!dir.join("archive/s2.azm").exists());
         assert_eq!(q.archive_size().0, 1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn imports_sets_already_on_the_stick() {
+        let dir = crate::config::project_dir().join("target/test-tmp").join(format!("import-{}", crate::rand_hex(4)));
+        fs::create_dir_all(dir.join("logs")).unwrap();
+        let q = Queue::open(Config::new(Some(&dir))).unwrap();
+        let a = dir.join("STICK_A");
+        stick_with_set(&a, "song1", "Contents/song1.mp3", 100, 1);
+        stick_with_set(&a, "song2", "Contents/song2.mp3", 200, 2);
+        fs::write(a.join("STEMS/song1").join(stick::AZM_NAME), fake_azm(1)).unwrap();
+        fs::write(a.join("STEMS/song2").join(stick::AZM_NAME), fake_azm(9)).unwrap(); // header does not match
+        let t = |rel: &str, size: i64, folder: &str| SeenTrack { rel: format!("/{rel}"), size, folder: Some(folder.into()) };
+        let tracks = [t("Contents/song1.mp3", 306, "song1") /* stale fileSize in the DB */, t("Contents/song2.mp3", 200, "song2")];
+        assert_eq!(q.archive_import_stick(&a, &a, &tracks).unwrap(), (1, 1));
+        assert_eq!(q.archive_count(), 1);
+        assert_eq!(q.archive_import_stick(&a, &a, &tracks).unwrap(), (0, 1), "already archived");
+        let unused = q.archive_visit(&a, &a, &tracks).unwrap().1;
+        assert_eq!(unused, 0);
         fs::remove_dir_all(&dir).unwrap();
     }
 }
