@@ -39,6 +39,9 @@ CREATE TABLE IF NOT EXISTS archive_stick(stick TEXT PRIMARY KEY, name TEXT, visi
 /// tutte le chiavette che l'hanno avuta, il set viene proposto per l'eliminazione (pagina Archivio).
 pub const ARCHIVE_MISSES: i64 = 5;
 
+/// Oltre questa durata la traccia non si separa: un mix di 99 min faceva morire il figlio (RAM).
+pub const MAX_TRACK_S: usize = 20 * 60;
+
 /// Identità di una chiavetta: l'UUID del volume (due chiavette possono avere lo stesso nome),
 /// altrimenti il nome. Messa in cache per percorso di montaggio.
 pub fn stick_id(root: &Path) -> String {
@@ -546,9 +549,24 @@ impl Queue {
                 return Ok(());
             }
         }
+        let too_long = |secs: f64| {
+            anyhow::anyhow!(trf!(
+                "troppo lunga ({:.0} min, massimo {} min): saltata",
+                "too long ({:.0} min, max {} min): skipped",
+                secs / 60.0,
+                MAX_TRACK_S / 60
+            ))
+        };
+        let dur = job.get("duration").and_then(Value::as_f64).unwrap_or(0.0);
+        if dur > MAX_TRACK_S as f64 {
+            return Err(too_long(dur));
+        }
         let track = self.copy_track(id, &stick_p, &rel)?;
         let deck = azsep::deck_decode(&track, Some(44_100))?;
         let n = deck.len() / 2;
+        if n > MAX_TRACK_S * 44_100 {
+            return Err(too_long(n as f64 / 44_100.0)); // durata nel DB di rekordbox sbagliata
+        }
         let t1 = Instant::now();
         let sep = worker.separate(&deck)?;
         let t2 = Instant::now();
