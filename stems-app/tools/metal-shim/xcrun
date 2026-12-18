@@ -1,0 +1,89 @@
+#!/bin/zsh
+# Finto xcrun per compilare MLX senza il compilatore Metal (solo Command Line Tools).
+#
+# Intercetta solo `xcrun ... metal ...`; tutto il resto passa a /usr/bin/xcrun.
+#   - `metal -E -H ...`         -> elenco header via clang (make_compiled_preamble.sh)
+#   - `metal -E ...`            -> stampa la versione Metal (MLX_METAL_VERSION), default 310
+#   - `metal -c X.metal -o Y.air` -> crea un .air vuoto (i kernel veri non si compilano)
+#   - `metal *.air -o mlx.metallib` -> copia il metallib precompilato da $MLX_SHIM_METALLIB
+#
+# Il metallib deve venire dalla STESSA versione di MLX (v0.31.2) e dalla stessa
+# configurazione (Metal 3.1, niente NAX): qui quello di Stemd.app 0.2.0.
+# Da mettere in PATH solo durante `cargo build` (vedi app-rs/build-env.sh).
+
+set -e
+args=("$@")
+is_metal=0
+for a in "${args[@]}"; do
+  if [[ "$a" == "metal" ]]; then is_metal=1; break; fi
+done
+if (( ! is_metal )); then
+  exec /usr/bin/xcrun "$@"
+fi
+
+out=""
+has_E=0
+has_c=0
+has_H=0
+for (( i=1; i<=${#args[@]}; i++ )); do
+  case "${args[$i]}" in
+    -E) has_E=1 ;;
+    -c) has_c=1 ;;
+    -H) has_H=1 ;;
+    -o) out="${args[$((i+1))]}" ;;
+  esac
+done
+
+if (( has_E && has_H )); then
+  # make_compiled_preamble.sh: `metal -E -H` serve solo per l'ELENCO degli header MLX
+  # inclusi (il contenuto viene poi copiato com'è). Lo emuliamo con clang in C++, con
+  # header di sistema Metal finti in una cartella che contiene "Xcode" nel nome: lo
+  # script scarta da solo le righe con "Xcode".
+  shim_dir="${0:A:h}"
+  cargs=()
+  skip=0
+  for (( i=1; i<=${#args[@]}; i++ )); do
+    a="${args[$i]}"
+    if (( skip )); then skip=0; continue; fi
+    case "$a" in
+      -sdk|-x) skip=1 ;;
+      metal) ;;
+      *) cargs+=("$a") ;;
+    esac
+  done
+  v="${MLX_SHIM_METAL_VERSION:-310}"
+  # Primo -I = cartella sorgenti MLX. Lo script divide l'elenco sugli spazi e il percorso
+  # del progetto può contenere spazi: diamo i percorsi relativi a quella cartella
+  # (lo script li rilegge come "$SRC_DIR/<header>", tra virgolette).
+  srcdir=""
+  for a in "${cargs[@]}"; do
+    if [[ "$a" == -I* ]]; then srcdir="${a#-I}"; break; fi
+  done
+  hdrs="$(/usr/bin/clang -x c++ -std=c++17 -isystem "$shim_dir/Xcode-fake-metal-include" \
+    -D__METAL__ -D__METAL_MACOS__ -D__METAL_VERSION__="$v" "${cargs[@]}" 2>&1 1>/dev/null)" || {
+      print -u2 -- "$hdrs"; exit 1; }
+  # Solo righe ". percorso"; via SDKSettings.json (dipendenza che clang aggiunge da sé).
+  print -r -- "$hdrs" | grep '^\.\+ ' | grep -v 'SDKSettings.json' \
+    | while IFS= read -r line; do
+        dots="${line%% *}"; path="${line#* }"
+        [[ -n "$srcdir" ]] && path="${path#$srcdir/}"
+        print -r -- "$dots $path"
+      done >&2
+  exit 0
+fi
+if (( has_E )); then
+  print -n -- "${MLX_SHIM_METAL_VERSION:-310}"
+  exit 0
+fi
+if (( has_c )); then
+  [[ -n "$out" ]] || { print -u2 "metal-shim: manca -o"; exit 1; }
+  : > "$out"
+  exit 0
+fi
+if [[ "$out" == *.metallib ]]; then
+  src="${MLX_SHIM_METALLIB:?metal-shim: imposta MLX_SHIM_METALLIB}"
+  cp -f "$src" "$out"
+  exit 0
+fi
+print -u2 "metal-shim: chiamata non gestita: $*"
+exit 1

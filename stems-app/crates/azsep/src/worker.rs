@@ -1,0 +1,328 @@
+//! Lato app del processo figlio: avvio, richieste, riprova, riciclo.
+//!
+//! Regole riportate dall'app Python (stemapp/demucs_worker.py):
+//! - qualsiasi errore o mancata risposta → il figlio viene ucciso e ne parte uno nuovo
+//!   (nuovo contesto Metal), poi si riprova la traccia (default 3 tentativi);
+//! - figlio riciclato ogni [`RECYCLE`] tracce;
+//! - timeout per traccia (default 900 s).
+
+use std::io::{BufReader, BufWriter, Write};
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use anyhow::{Context, Result, anyhow, bail};
+
+use crate::child::CHILD_ARG;
+use crate::proto::{self, ERR, OK, QUIT, READY, REQUEST};
+
+pub const RECYCLE: usize = 25;
+
+/// Errore restituito quando la separazione è stata fermata dall'utente.
+#[derive(Debug)]
+pub struct Cancelled;
+
+impl std::fmt::Display for Cancelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("fermata dall'utente")
+    }
+}
+
+impl std::error::Error for Cancelled {}
+
+/// Stem di una traccia, interleaved stereo, nell'ordine [`proto::ROLES`].
+pub struct Separated {
+    pub frames: usize,
+    pub stems: [Vec<f32>; 4],
+    /// Secondi di separazione misurati nel figlio.
+    pub secs: f64,
+    /// Picco di memoria MLX nel figlio, in byte.
+    pub mlx_peak: u64,
+}
+
+impl Separated {
+    pub fn stem(&self, role: &str) -> Option<&[f32]> {
+        proto::ROLES
+            .iter()
+            .position(|r| *r == role)
+            .map(|i| self.stems[i].as_slice())
+    }
+}
+
+enum Msg {
+    Ready,
+    Done(Separated),
+    Failed(String),
+    Gone(String),
+}
+
+struct Proc {
+    child: Child,
+    stdin: BufWriter<ChildStdin>,
+    rx: Receiver<Msg>,
+    /// Ultima riga scritta dal figlio su stderr: spesso è la causa vera di un errore.
+    last_err: Arc<Mutex<String>>,
+}
+
+impl Proc {
+    fn explain(&self, e: String) -> String {
+        // lascia al thread di stderr il tempo di leggere le ultime righe
+        std::thread::sleep(Duration::from_millis(100));
+        let last = self.last_err.lock().map(|s| s.clone()).unwrap_or_default();
+        if last.is_empty() { e } else { format!("{e}: {last}") }
+    }
+}
+
+pub struct Worker {
+    pub models: PathBuf,
+    pub model: String,
+    pub timeout: Duration,
+    pub load_timeout: Duration,
+    pub tries: usize,
+    pub recycle: usize,
+    /// Se diventa true, la separazione in corso viene interrotta (figlio chiuso) con [`Cancelled`].
+    pub cancel: Option<Arc<AtomicBool>>,
+    proc: Option<Proc>,
+    count: usize,
+    fault: Option<String>,
+    log: Arc<dyn Fn(&str) + Send + Sync>,
+}
+
+fn reader(stdout: std::process::ChildStdout, tx: std::sync::mpsc::Sender<Msg>) {
+    let mut r = BufReader::with_capacity(1 << 20, stdout);
+    loop {
+        let msg = (|| -> std::io::Result<Msg> {
+            let tag = proto::read_tag(&mut r)?;
+            Ok(if &tag == READY {
+                Msg::Ready
+            } else if &tag == OK {
+                let frames = proto::read_u64(&mut r)? as usize;
+                let secs = proto::read_f64(&mut r)?;
+                let mlx_peak = proto::read_u64(&mut r)?;
+                // a blocchi di child::CHUNK frame: blocco per blocco, le 4 sorgenti
+                let mut stems: [Vec<f32>; 4] = std::array::from_fn(|_| Vec::with_capacity(frames * 2));
+                let mut from = 0;
+                while from < frames {
+                    let len = crate::child::CHUNK.min(frames - from);
+                    for s in &mut stems {
+                        s.extend(proto::read_f32s(&mut r, len * 2)?);
+                    }
+                    from += len;
+                }
+                Msg::Done(Separated { frames, stems, secs, mlx_peak })
+            } else if &tag == ERR {
+                let n = proto::read_u32(&mut r)? as usize;
+                let mut b = vec![0u8; n];
+                std::io::Read::read_exact(&mut r, &mut b)?;
+                Msg::Failed(String::from_utf8_lossy(&b).into_owned())
+            } else {
+                Msg::Gone(format!("risposta sconosciuta {tag:?}"))
+            })
+        })();
+        match msg {
+            Ok(m) => {
+                if tx.send(m).is_err() {
+                    return;
+                }
+            }
+            Err(e) => {
+                let _ = tx.send(Msg::Gone(format!("processo di separazione terminato ({e})")));
+                return;
+            }
+        }
+    }
+}
+
+impl Worker {
+    pub fn new(models: impl Into<PathBuf>, log: impl Fn(&str) + Send + Sync + 'static) -> Self {
+        Self {
+            models: models.into(),
+            model: "htdemucs".into(),
+            timeout: Duration::from_secs(900),
+            load_timeout: Duration::from_secs(120),
+            tries: 3,
+            recycle: RECYCLE,
+            cancel: None,
+            proc: None,
+            count: 0,
+            fault: None,
+            log: Arc::new(log),
+        }
+    }
+
+    /// Solo per i test: il prossimo figlio avviato fallisce così ("abort" | "hang").
+    pub fn inject_fault(&mut self, kind: &str) {
+        self.fault = Some(kind.into());
+    }
+
+    /// PID del figlio attuale, se c'è.
+    pub fn child_pid(&self) -> Option<u32> {
+        self.proc.as_ref().map(|p| p.child.id())
+    }
+
+    fn start(&mut self) -> Result<()> {
+        let exe = std::env::current_exe().context("percorso del programma")?;
+        let mut cmd = Command::new(exe);
+        cmd.arg(CHILD_ARG).arg(&self.models).arg(&self.model);
+        cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        cmd.env_remove("AZSEP_FAULT");
+        if let Some(f) = self.fault.take() {
+            cmd.env("AZSEP_FAULT", f);
+        }
+        let mut child = cmd.spawn().context("avvio del processo di separazione")?;
+        let stdin = BufWriter::with_capacity(1 << 20, child.stdin.take().expect("stdin"));
+        let stdout = child.stdout.take().expect("stdout");
+        let stderr = child.stderr.take().expect("stderr");
+        let (tx, rx) = channel();
+        std::thread::spawn(move || reader(stdout, tx));
+        let last_err = Arc::new(Mutex::new(String::new()));
+        {
+            let (last, log) = (last_err.clone(), self.log.clone());
+            std::thread::spawn(move || {
+                use std::io::BufRead;
+                for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                    let line = line.trim().to_owned();
+                    if line.is_empty() {
+                        continue;
+                    }
+                    log(&format!("figlio: {line}"));
+                    if let Ok(mut l) = last.lock() {
+                        *l = line;
+                    }
+                }
+            });
+        }
+        let mut p = Proc { child, stdin, rx, last_err };
+        match p.rx.recv_timeout(self.load_timeout) {
+            Ok(Msg::Ready) => {}
+            Ok(Msg::Failed(e) | Msg::Gone(e)) => {
+                let e = p.explain(e);
+                kill(&mut p);
+                bail!("il processo di separazione non parte: {e}");
+            }
+            Ok(Msg::Done(_)) => {
+                kill(&mut p);
+                bail!("protocollo: risposta prima della richiesta");
+            }
+            Err(_) => {
+                kill(&mut p);
+                bail!("il processo di separazione non è pronto dopo {:?}", self.load_timeout);
+            }
+        }
+        self.proc = Some(p);
+        self.count = 0;
+        Ok(())
+    }
+
+    /// Chiude il figlio (gentilmente, poi con kill dopo 5 s).
+    pub fn stop(&mut self) {
+        if let Some(mut p) = self.proc.take() {
+            let _ = p.stdin.write_all(QUIT).and_then(|()| p.stdin.flush());
+            for _ in 0..50 {
+                if matches!(p.child.try_wait(), Ok(Some(_))) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            kill(&mut p);
+        }
+    }
+
+    fn cancelled(&self) -> bool {
+        self.cancel.as_ref().is_some_and(|c| c.load(Ordering::SeqCst))
+    }
+
+    fn alive(&mut self) -> bool {
+        self.proc
+            .as_mut()
+            .is_some_and(|p| matches!(p.child.try_wait(), Ok(None)))
+    }
+
+    /// Separa `pcm` (interleaved stereo 44,1 kHz). Riprova con un figlio nuovo dopo ogni errore.
+    pub fn separate(&mut self, pcm: &[f32]) -> Result<Separated> {
+        if pcm.is_empty() || pcm.len() % 2 != 0 {
+            bail!("PCM vuoto o non stereo");
+        }
+        let frames = (pcm.len() / 2) as u64;
+        let mut last = anyhow!("nessun tentativo");
+        for attempt in 1..=self.tries {
+            if self.cancelled() {
+                return Err(Cancelled.into());
+            }
+            if !self.alive() || self.count >= self.recycle {
+                self.stop();
+                if let Err(e) = self.start() {
+                    (self.log)(&format!("separazione: tentativo {attempt}: {e:#}"));
+                    last = e;
+                    continue;
+                }
+            }
+            match self.request(pcm, frames) {
+                Ok(s) => {
+                    self.count += 1;
+                    return Ok(s);
+                }
+                Err(e) if e.is::<Cancelled>() => {
+                    if let Some(mut p) = self.proc.take() {
+                        kill(&mut p);
+                    }
+                    return Err(e);
+                }
+                Err(e) => {
+                    (self.log)(&format!(
+                        "separazione: tentativo {attempt} fallito ({e:#}): nuovo processo GPU"
+                    ));
+                    last = e;
+                    if let Some(mut p) = self.proc.take() {
+                        kill(&mut p);
+                    }
+                }
+            }
+        }
+        Err(last.context(format!("separazione fallita dopo {} tentativi", self.tries)))
+    }
+
+    fn request(&mut self, pcm: &[f32], frames: u64) -> Result<Separated> {
+        let p = self.proc.as_mut().context("nessun processo")?;
+        p.stdin.write_all(REQUEST)?;
+        p.stdin.write_all(&frames.to_le_bytes())?;
+        proto::write_f32s(&mut p.stdin, pcm)?;
+        p.stdin.flush()?;
+        // attesa a passi brevi, per poter interrompere subito
+        let t0 = std::time::Instant::now();
+        let got = loop {
+            if self.cancel.as_ref().is_some_and(|c| c.load(Ordering::SeqCst)) {
+                return Err(Cancelled.into());
+            }
+            match p.rx.recv_timeout(Duration::from_millis(200)) {
+                Err(RecvTimeoutError::Timeout) if t0.elapsed() < self.timeout => continue,
+                other => break other,
+            }
+        };
+        match got {
+            Ok(Msg::Done(s)) if s.frames as u64 == frames => Ok(s),
+            Ok(Msg::Done(s)) => bail!("risposta con {} frame invece di {frames}", s.frames),
+            Ok(Msg::Failed(e)) => bail!("{e}"),
+            Ok(Msg::Gone(e)) => bail!("{}", p.explain(e)),
+            Ok(Msg::Ready) => bail!("protocollo: READY inatteso"),
+            Err(RecvTimeoutError::Timeout) => {
+                bail!("nessuna risposta in {} s", self.timeout.as_secs())
+            }
+            Err(RecvTimeoutError::Disconnected) => bail!("processo di separazione sparito"),
+        }
+    }
+}
+
+fn kill(p: &mut Proc) {
+    let _ = p.child.kill();
+    let _ = p.child.wait();
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}

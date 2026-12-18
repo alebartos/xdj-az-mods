@@ -1,0 +1,6 @@
+[package]
+name = "mp3lame-encoder"
+version = "0.2.4"
+edition = "2021"
+publish = false
+description = "Stub senza LAME: stemd-core lo usa solo per l'export MP3, che l'app non usa. Builder::new() restituisce None."

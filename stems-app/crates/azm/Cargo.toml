@@ -1,0 +1,15 @@
+[package]
+name = "azm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Encoder del formato AZM v1 (docs/FORMAT-AZM-v1.md), equivalente a app/azm."
+
+[dependencies]
+anyhow = "1"
+realfft = "3.5"
+crc32fast = "1"
+half = "2.7"
+# Stessa liblzma (C) del modulo lzma di Python; compilata dai sorgenti inclusi, niente dylib di sistema.
+liblzma = { version = "0.4", features = ["static"] }

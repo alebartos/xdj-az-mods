@@ -1,0 +1,22 @@
+[workspace]
+resolver = "3"
+members = ["crates/azsep", "crates/azm", "crates/azstems"]
+exclude = ["vendor"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+publish = false
+
+# The same patched MLX that stemd v0.2.0 uses (submodule vendor/mlx-rs-stemd of stemd).
+[patch.crates-io]
+mlx-sys = { git = "https://github.com/nsaintot/stemd", tag = "v0.2.0" }
+mlx-rs = { git = "https://github.com/nsaintot/stemd", tag = "v0.2.0" }
+# Export MP3 di stemd-core non usato: stub senza LAME (vedi vendor/mp3lame-encoder-stub).
+mp3lame-encoder = { path = "vendor/mp3lame-encoder-stub" }
+# Decoder MP3 senza taglio a ±1 (vedi vendor/README.md).
+symphonia-bundle-mp3 = { path = "vendor/symphonia-bundle-mp3" }
+
+[profile.release]
+debug = 1

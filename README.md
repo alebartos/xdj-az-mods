@@ -1,3 +1,158 @@
+# AZ-MODS + AZM mask stems (unofficial fork)
+
+This is a fork of [AZ-MODS](https://github.com/Kyle-Hosman/xdj-az-mods) for the AlphaTheta
+XDJ-AZ. It adds **AZM mask stems**: a second way to play stems on the deck that needs about
+**50 times less memory per deck**, loads instantly and never touches your audio files.
+Everything else is stock AZ-MODS; its original README follows [below](#original-az-mods-readme).
+
+> [!WARNING]
+> Unofficial and not endorsed by the AZ-MODS author or by AlphaTheta. The modules here are
+> **unsigned**: your deck only loads them with the AZ-MODS developer override (see
+> [Install](#install-on-the-deck)). Tested on one XDJ-AZ, firmware 2.00, with AZ-MODS 1.2.9 as
+> the base. **Use at your own risk.**
+
+## What it does
+
+AZ-MODS stems are four audio files per track (`vocals.ogg`, `other.ogg`, `bass.ogg`,
+`drums.ogg`) that the deck decodes into RAM: four stems of a six-minute track take about
+**508 MB** ([STEMS-FORMAT.md](docs/STEMS-FORMAT.md)).
+
+An AZM stem set is one small file, `STEMS/<track>/stems.azm`, about **1.4 MB for a 4-minute
+track**. It does not contain audio. It holds time-frequency **masks** (150 frequency bands,
+50 frames per second, 4 bits each) that say how much of each band belongs to vocals, melody
+and drums, plus a low-rate waveform of the bass. On the deck, `azstem.so` takes the PCM the deck
+is already playing from your original track and applies the masks in real time (STFT 2048, hop
+512). Format: [docs/FORMAT-AZM-v1.md](docs/FORMAT-AZM-v1.md).
+
+## Why use it
+
+| | AZ-MODS stems (Ogg) | AZM mask stems |
+|---|---|---|
+| Size on the stick | four Ogg files per track | **~1.4 MB** per 4-minute track |
+| Deck RAM per deck | ~500 MB for a 6-minute track | **5–10 MB** (measured) |
+| Ready to play after load | decodes while it plays (44.1 kHz) or first decodes whole | **instant**: nothing to decode |
+| 4 decks with stems | limited by free RAM (the deck keeps a 400 MB floor) | no memory pressure |
+| All stems on | the stem sum | **the original audio, bit for bit** (the engine steps aside) |
+| A file is missing, damaged or belongs to another track | — | the original track plays, never silence |
+
+Measured on a real XDJ-AZ with all four decks playing: the engine costs about **0.1 CPU core
+per deck** (EP147 1.36–1.40 cores with every stem on, 1.83–1.87 with one stem muted on each
+deck, out of 6 cores; 37–39 °C). Tempo, master tempo, loops, hot cues, scratch and 44.1/48 kHz
+sources work as with the full track.
+
+The trade-off: masks split the original mix, so the stems are slightly less clean than
+separately rendered audio stems (the bass below ~150 Hz is the real separated bass waveform).
+
+## On the deck
+
+Turn on **STEMS** in the Mod Menu and load a track that has a `stems.azm`. The pads (BEAT LOOP
+page) become stem toggles:
+
+| Pad | Stem | Color |
+|---|---|---|
+| 1 | Vocals | blue |
+| 2 | Melody | yellow |
+| 5 | Kick (drums) | red |
+| 6 | Bass | orange |
+| 8 | Instrumental: mutes melody + bass + kick together, press again to bring them back | white |
+| 3, 4, 7 | unused (dark) | |
+
+Loading a new track resets all stems to on. Tracks without stems play as normal. The AZ-MODS
+Ogg stem path is still in the code, but it has not been re-tested with this fork.
+
+Optional switch (on the deck, over SSH): `touch /home/root/settings/azmod-stemlanes.off` removes
+the mini stem waveforms under the main waveform.
+
+Not yet available with AZM stems: Stem FX and Remote Stems.
+
+## Make AZM stems: the AZ Stem app
+
+[`stems-app/`](stems-app) is a native macOS app (Apple silicon) that makes `stems.azm` files for
+the tracks on your rekordbox USB stick.
+
+- Reads the stick's rekordbox library (OneLibrary `exportLibrary.db`, from a private copy:
+  the stick is never written while reading). Pick playlists, it queues the tracks.
+- Decodes each track exactly like the deck does, separates it on the GPU with
+  [stemd](https://github.com/nsaintot/stemd) (MLX), and writes the masks.
+  **Fast** profile (htdemucs): ~9× real time on an M1. **Quality** profile (BS-RoFormer):
+  ~2× real time. Peak memory ~1.4 GB, so it runs on an 8 GB Mac.
+- **Test mode** by default: sets go to a mirror folder on the Mac. **Copy to stick** then copies
+  them (only new or changed sets, atomic writes), and can also install the deck module set
+  (`MODS/`), keeping your SSH key and settings and backing up the old set.
+- Stop / Continue at any time; the queue survives restarts.
+- The interface is in Italian for now.
+
+### Build it
+
+Needs macOS 14+, Apple silicon, Rust 1.89+, the Command Line Tools (no Xcode needed), and
+[Stemd.app 0.2.0](https://github.com/nsaintot/stemd/releases/tag/v0.2.0) in `/Applications`
+(its prebuilt MLX kernels are reused, and it downloads the model weights on first run).
+
+```sh
+source stems-app/build-env.sh          # zsh; set MLX_SHIM_METALLIB if Stemd.app is elsewhere
+cargo build --release --manifest-path stems-app/Cargo.toml -p azstems
+```
+
+**Models.** Run Stemd.app once (Fast and Quality) so it downloads the weights, then convert
+them to float16 (half the size, identical stems):
+
+```sh
+pip install mlx
+python3 stems-app/tools/models_f16.py "<folder with Stemd's htdemucs.safetensors>"   # -> stems-app/models
+```
+
+**Deck module set (optional).** To let the app install the deck modules too, put an AZ-MODS
+1.2.9 `MODS` folder in `stems-app/resources/MODS` with `azmod.so` and `azstem.so` replaced by
+the ones you built (below), and without the signature files (`manifest`, `*.minisig`,
+`.verified`).
+
+**App bundle:** `stems-app/bundle-app.sh` → `stems-app/dist/AZ Stem.app` (ad hoc signed).
+
+Command line, same engine: `azstems library <stick>`, `azstems add <stick> --playlist NAME`,
+`azstems run`, `azstems export <stick>` (see `stems-app/crates/azstems/src/bin/azstems.rs`).
+
+## Install on the deck
+
+1. Build `azmod.so` and `azstem.so` from this branch: [BUILDING.md](BUILDING.md) (Docker, as
+   for stock AZ-MODS).
+2. Follow [Run your own build on your deck](BUILDING.md#run-your-own-build-on-your-deck): put
+   them in `<stick>/MODS/` over an installed AZ-MODS set and create the developer override
+   `/home/root/settings/azmods-unsigned.on` over SSH. The override lets that deck load unsigned
+   code; remove the file to go back to signed builds only.
+3. Make stems with AZ Stem and copy them to the same stick.
+
+Installing an official AZ-MODS update replaces these modules, and AZM stems stop playing until
+you put this fork's modules back.
+
+## What changed in the code
+
+| Where | What |
+|---|---|
+| `src/azstem/azm/` | the AZM reader and real-time mask engine (STFT, frame cache, gain crossfade) |
+| `src/azstem/azm_stems.c` | loads `stems.azm` next to AZ-MODS stems, drives the engine from EP147's own read path, compensates the deck's resampler delay for 48 kHz and other rates, two engines per deck (EP147 reads a deck from two threads in loops) |
+| `src/azstem/key_shift.c`, `ofsload.c` | the hook into the deck's PCM read, the source-rate delay |
+| `src/azmod/` | the pad layout and colors above, the stem-lanes switch |
+| `stems-app/` | the AZ Stem app (Rust) and the AZM writer |
+| `docs/FORMAT-AZM-v1.md` | the file format |
+
+## Licences and credits
+
+- This fork, like AZ-MODS, is **GPL-3.0** ([LICENSE](LICENSE)).
+- [stemd](https://github.com/nsaintot/stemd) (MIT or Apache-2.0), used by the app for
+  separation, with its patched MLX. **The model weights are not included** and keep their own
+  terms: the htdemucs weights carry no explicit licence, the `stemd_roformer` weights (Quality)
+  are **CC BY-NC 4.0** (non-commercial). See stemd's
+  [models.md](https://github.com/nsaintot/stemd/blob/main/docs/models.md).
+- `stems-app/vendor/symphonia-bundle-mp3`: Symphonia (MPL-2.0) with one change (no clipping to
+  ±1, so the decode matches the deck's).
+- The rekordbox OneLibrary database key is the obfuscated blob published by
+  [pyrekordbox](https://github.com/dylanljones/pyrekordbox) (MIT).
+- pffft (BSD-like) and the LZMA SDK decoder (public domain) in the deck engine.
+
+---
+
+<a id="original-az-mods-readme"></a>
+
 <div align="center">
 
 <img src="images/az-mods-logo.png" width="180" alt="AZ MODS">
