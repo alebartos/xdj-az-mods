@@ -293,6 +293,7 @@ struct App {
     jobs: Vec<Map<String, Value>>,
     /// stato -> (quanti, ultimo aggiornamento) su tutta la coda
     counts: HashMap<String, (usize, f64)>,
+    log_open: bool,
     /// set nell'archivio degli stem
     archived: i64,
     /// set proposti per l'eliminazione (pagina Archivio)
@@ -356,7 +357,7 @@ impl App {
             cfg, q, worker_err,
             usbs: Vec::new(), usb: None, last_scan: long_ago,
             lib: None, loading: None, lib_err: None, cur: None, collapsed: HashSet::new(), sel: HashSet::new(),
-            jobs: Vec::new(), counts: HashMap::new(), archived: 0, visited: HashSet::new(), unused_n: 0, archive_open: false, unused: Vec::new(), unused_sel: HashSet::new(), arch_size: (0, 0.0), log: Vec::new(), last_poll: long_ago, last_done: 0.0,
+            jobs: Vec::new(), counts: HashMap::new(), log_open: false, archived: 0, visited: HashSet::new(), unused_n: 0, archive_open: false, unused: Vec::new(), unused_sel: HashSet::new(), arch_size: (0, 0.0), log: Vec::new(), last_poll: long_ago, last_done: 0.0,
             settings_open: false, s_mode: String::new(), s_confirm: String::new(), s_err: None,
             confirm_redo: false, notice: None, profile_now, real_now, demo_paused: None,
             export: None, export_confirm: String::new(),
@@ -1122,7 +1123,8 @@ impl App {
         section_label(ui, tr!("CODA", "QUEUE"));
         ui.add_space(4.0);
 
-        let list_h = (ui.available_height() - 46.0).max(120.0);
+        // il Log aperto (~190 px) deve stare nella finestra: la lista gli lascia lo spazio
+        let list_h = (ui.available_height() - if self.log_open { 236.0 } else { 46.0 }).max(120.0);
         egui::ScrollArea::vertical().id_salt("jobs").max_height(list_h).auto_shrink([false, false]).show(ui, |ui| {
             if self.jobs.is_empty() {
                 ui.label(RichText::new(tr!("La coda è vuota.", "The queue is empty.")).color(pal::MUTED));
@@ -1159,13 +1161,16 @@ impl App {
             }
         });
         ui.add_space(6.0);
-        egui::CollapsingHeader::new(RichText::new("Log").size(12.0).color(pal::MUTED)).default_open(false).show(ui, |ui| {
+        let log = egui::CollapsingHeader::new(RichText::new("Log").size(12.0).color(pal::MUTED)).open(Some(self.log_open)).show(ui, |ui| {
             egui::Frame::NONE.fill(Color32::from_rgb(0x0e, 0x0f, 0x12)).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(8)).show(ui, |ui| {
                 egui::ScrollArea::vertical().id_salt("log").max_height(160.0).stick_to_bottom(true).auto_shrink([false, true]).show(ui, |ui| {
                     ui.add(egui::Label::new(RichText::new(self.log.concat()).monospace().size(10.5).color(pal::MUTED)).wrap());
                 });
             });
         });
+        if log.header_response.clicked() {
+            self.log_open = !self.log_open;
+        }
     }
 
     fn status_bar(&self, ui: &mut egui::Ui) {
@@ -1469,6 +1474,7 @@ mod snapshot {
         let cfg = Config { settings_file: dir.join("settings.json") };
         let mut a = App::blank(cfg, None, Arc::new(Mutex::new(None)));
         a.demo_paused = Some(state == "paused");
+        a.log_open = state == "paused";
         if state == "empty" {
             return a;
         }
