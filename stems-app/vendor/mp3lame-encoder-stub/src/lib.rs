@@ -2,7 +2,7 @@
 //!
 //! stemd-core dipende da `mp3lame-encoder` solo per consegnare stem in MP3. L'app XDJ-AZ
 //! non produce mai file audio, e il crate vero compila LAME con autotools, che rifiuta i
-//! percorsi con spazi (il progetto sta in "/Volumes/T7 Shield/VS CODE/..."). Qui
+//! percorsi con spazi (come una cartella in "/Volumes/My Disk/..."). Qui
 //! `Builder::new()` restituisce `None`, quindi stemd-core risponde "mp3 encoder unavailable"
 //! e nessun altro metodo viene mai chiamato.
 
