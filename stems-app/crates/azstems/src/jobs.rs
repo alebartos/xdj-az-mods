@@ -42,6 +42,16 @@ pub const ARCHIVE_MISSES: i64 = 5;
 /// Oltre questa durata la traccia non si separa: un mix di 99 min faceva morire il figlio (RAM).
 pub const MAX_TRACK_S: usize = 20 * 60;
 
+/// Traccia saltata di proposito (stato `skipped`, non errore).
+#[derive(Debug)]
+pub struct Skipped(pub String);
+impl std::fmt::Display for Skipped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for Skipped {}
+
 /// Identità di una chiavetta: l'UUID del volume (due chiavette possono avere lo stesso nome),
 /// altrimenti il nome. Messa in cache per percorso di montaggio.
 pub fn stick_id(root: &Path) -> String {
@@ -283,7 +293,7 @@ impl Queue {
             let c = c.transaction()?;
             for tr in tracks {
                 let exists: bool = c
-                    .prepare_cached("SELECT 1 FROM jobs WHERE stick=? AND track_rel=? AND state NOT IN ('done','error')")?
+                    .prepare_cached("SELECT 1 FROM jobs WHERE stick=? AND track_rel=? AND state NOT IN ('done','error','skipped')")?
                     .exists(params![stick, tr.path])?;
                 if exists {
                     continue;
@@ -327,7 +337,7 @@ impl Queue {
     pub fn list(&self) -> Result<Vec<Map<String, Value>>> {
         self.rows(
             "SELECT * FROM jobs ORDER BY CASE state WHEN 'working' THEN 0 WHEN 'waiting' THEN 1 WHEN 'error' THEN 2
-             WHEN 'queued' THEN 3 ELSE 4 END, CASE WHEN state = 'done' THEN -updated ELSE id END LIMIT 500",
+             WHEN 'queued' THEN 3 ELSE 4 END, CASE WHEN state IN ('done', 'skipped') THEN -updated ELSE id END LIMIT 500",
             [],
         )
     }
@@ -499,6 +509,9 @@ impl Queue {
             if e.is::<azsep::Cancelled>() || is_paused() {
                 self.set(id, &[("state", "queued".into()), ("message", tr!("fermata (Stop): riparte con Continua", "stopped (Stop): resumes with Continue").into())])?;
                 self.log(&trf!("job {id} {}: fermata dall'utente", "job {id} {}: stopped by the user", s(job, "key")));
+            } else if let Some(Skipped(why)) = e.downcast_ref::<Skipped>() {
+                self.set(id, &[("state", "skipped".into()), ("message", why.clone().into())])?;
+                self.log(&trf!("job {id} {}: saltata, {why}", "job {id} {}: skipped, {why}", s(job, "key")));
             } else if !Path::new(&stick).is_dir() {
                 // chiavetta tolta durante il lavoro: in pausa, non errore
                 self.set(id, &[
@@ -550,12 +563,12 @@ impl Queue {
             }
         }
         let too_long = |secs: f64| {
-            anyhow::anyhow!(trf!(
-                "troppo lunga ({:.0} min, massimo {} min): saltata",
-                "too long ({:.0} min, max {} min): skipped",
+            anyhow::Error::new(Skipped(trf!(
+                "troppo lunga ({:.0} min, massimo {} min)",
+                "too long ({:.0} min, max {} min)",
                 secs / 60.0,
                 MAX_TRACK_S / 60
-            ))
+            )))
         };
         let dur = job.get("duration").and_then(Value::as_f64).unwrap_or(0.0);
         if dur > MAX_TRACK_S as f64 {

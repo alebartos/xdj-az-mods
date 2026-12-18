@@ -1079,10 +1079,12 @@ impl App {
         });
         ui.add_space(10.0);
 
-        ui.columns(3, |cols| {
+        let skipped = count("skipped");
+        ui.columns(4, |cols| {
             for (ui, (n, label, col)) in cols.iter_mut().zip([
                 (queued, tr!("in coda", "queued"), pal::TEXT),
                 (done, tr!("fatte", "done"), pal::GREEN),
+                (skipped, tr!("saltate", "skipped"), pal::MUTED),
                 (errors, tr!("errori", "errors"), if errors > 0 { pal::RED } else { pal::MUTED }),
             ]) {
                 egui::Frame::NONE.fill(pal::CARD).corner_radius(CornerRadius::same(10)).stroke(Stroke::new(1.0, pal::LINE))
@@ -1097,7 +1099,7 @@ impl App {
         let (mut retry, mut clear, mut export) = (false, false, false);
         ui.horizontal(|ui| {
             retry = ui.add_enabled(errors > 0, egui::Button::new(tr!("Riprova errori", "Retry errors"))).clicked();
-            clear = ui.add_enabled(done > 0, egui::Button::new(tr!("Togli completate", "Clear done"))).clicked();
+            clear = ui.add_enabled(done + skipped > 0, egui::Button::new(tr!("Togli completate", "Clear done"))).clicked();
         });
         if !self.real_now && self.usb.is_some() {
             ui.add_space(4.0);
@@ -1115,7 +1117,7 @@ impl App {
                 self.refresh_soon();
             }
             if clear {
-                let _ = q.remove(&q.ids_in("done"));
+                let _ = q.remove(&[q.ids_in("done"), q.ids_in("skipped")].concat());
                 self.refresh_soon();
             }
         }
@@ -1135,6 +1137,7 @@ impl App {
                 let (col, label) = match st.as_str() {
                     "done" => (pal::GREEN, tr!("fatta", "done")),
                     "error" => (pal::RED, tr!("errore", "error")),
+                    "skipped" => (pal::MUTED, tr!("saltata", "skipped")),
                     "working" => (pal::ACCENT, tr!("in corso", "working")),
                     _ => (pal::FAINT, tr!("in coda", "queued")),
                 };
@@ -1540,6 +1543,7 @@ mod snapshot {
             job(9, "Funkytown - Lipps Inc.", "queued", "", None, t),
             job(6, "Daddy Cool - Boney M.", "done", tr!("ok in 24 s (separazione 21 s = 9.9x tempo reale)", "ok in 24 s (separation 21 s = 9.9x real time)"), Some(1312.0), t - 60.0),
             job(5, "Der Kommissar - Falco", "done", tr!("ok in 23 s (separazione 20 s = 10.1x tempo reale)", "ok in 23 s (separation 20 s = 10.1x real time)"), Some(1201.0), t - 90.0),
+            job(3, "DJ mix - 99 min", "skipped", tr!("troppo lunga (99 min, massimo 20 min)", "too long (99 min, max 20 min)"), None, t - 100.0),
             job(4, "Track with an odd name", "error", tr!("formato non supportato senza ffmpeg", "format not supported without ffmpeg"), None, t - 120.0),
         ];
         for j in &a.jobs {
