@@ -291,6 +291,8 @@ struct App {
     collapsed: HashSet<i64>,
     sel: HashSet<i64>,
     jobs: Vec<Map<String, Value>>,
+    /// stato -> (quanti, ultimo aggiornamento) su tutta la coda
+    counts: HashMap<String, (usize, f64)>,
     /// set nell'archivio degli stem
     archived: i64,
     /// set proposti per l'eliminazione (pagina Archivio)
@@ -354,7 +356,7 @@ impl App {
             cfg, q, worker_err,
             usbs: Vec::new(), usb: None, last_scan: long_ago,
             lib: None, loading: None, lib_err: None, cur: None, collapsed: HashSet::new(), sel: HashSet::new(),
-            jobs: Vec::new(), archived: 0, visited: HashSet::new(), unused_n: 0, archive_open: false, unused: Vec::new(), unused_sel: HashSet::new(), arch_size: (0, 0.0), log: Vec::new(), last_poll: long_ago, last_done: 0.0,
+            jobs: Vec::new(), counts: HashMap::new(), archived: 0, visited: HashSet::new(), unused_n: 0, archive_open: false, unused: Vec::new(), unused_sel: HashSet::new(), arch_size: (0, 0.0), log: Vec::new(), last_poll: long_ago, last_done: 0.0,
             settings_open: false, s_mode: String::new(), s_confirm: String::new(), s_err: None,
             confirm_redo: false, notice: None, profile_now, real_now, demo_paused: None,
             export: None, export_confirm: String::new(),
@@ -437,15 +439,11 @@ impl App {
         if self.last_poll.elapsed() > Duration::from_millis(2000) {
             self.last_poll = Instant::now();
             self.jobs = q.list().unwrap_or_default();
+            self.counts = q.counts();
             self.archived = q.archive_count();
             self.unused_n = q.archive_unused().len();
             self.log = q.read_log(60);
-            let newest = self
-                .jobs
-                .iter()
-                .filter(|j| j.get("state").and_then(Value::as_str) == Some("done"))
-                .filter_map(|j| j.get("updated").and_then(Value::as_f64))
-                .fold(0.0, f64::max);
+            let newest = self.counts.get("done").map_or(0.0, |c| c.1);
             if newest > self.last_done {
                 if self.last_done > 0.0 && self.loading.is_none() {
                     self.load_lib();
@@ -1031,7 +1029,7 @@ impl App {
     fn queue(&mut self, ui: &mut egui::Ui) {
         ui.add_space(12.0);
         let get = |j: &Map<String, Value>, k: &str| j.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
-        let count = |s: &str| self.jobs.iter().filter(|j| j.get("state").and_then(Value::as_str) == Some(s)).count();
+        let count = |s: &str| self.counts.get(s).map_or(0, |c| c.0);
         let (queued, done, errors) = (count("queued") + count("waiting"), count("done"), count("error"));
         let paused = self.paused();
 
@@ -1110,16 +1108,13 @@ impl App {
         if export {
             self.start_export_plan();
         }
-        let ids_of = |st: &str, jobs: &[Map<String, Value>]| -> Vec<i64> {
-            jobs.iter().filter(|j| j.get("state").and_then(Value::as_str) == Some(st)).filter_map(|j| j.get("id").and_then(Value::as_i64)).collect()
-        };
         if let Some(q) = self.q.clone() {
             if retry {
-                let _ = q.retry(&ids_of("error", &self.jobs));
+                let _ = q.retry(&q.ids_in("error"));
                 self.refresh_soon();
             }
             if clear {
-                let _ = q.remove(&ids_of("done", &self.jobs));
+                let _ = q.remove(&q.ids_in("done"));
                 self.refresh_soon();
             }
         }
@@ -1541,6 +1536,10 @@ mod snapshot {
             job(5, "Der Kommissar - Falco", "done", tr!("ok in 23 s (separazione 20 s = 10.1x tempo reale)", "ok in 23 s (separation 20 s = 10.1x real time)"), Some(1201.0), t - 90.0),
             job(4, "Track with an odd name", "error", tr!("formato non supportato senza ffmpeg", "format not supported without ffmpeg"), None, t - 120.0),
         ];
+        for j in &a.jobs {
+            let e = a.counts.entry(j.get("state").and_then(Value::as_str).unwrap_or("").to_owned()).or_default();
+            e.0 += 1;
+        }
         a.log = vec!["2026-11-17 19:40:02 app started (mode test)\n".into()];
         if state == "archive" {
             a.unused_n = 3;

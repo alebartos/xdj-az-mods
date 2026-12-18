@@ -319,24 +319,49 @@ impl Queue {
         Ok(rows.flatten().collect())
     }
 
+    /// Per la vista: in corso, errori, prossimi in coda (in ordine di lavoro), poi le ultime fatte.
+    /// Con migliaia di tracce in coda le ultime aggiunte non nascondono più quella in corso.
     pub fn list(&self) -> Result<Vec<Map<String, Value>>> {
-        self.rows("SELECT * FROM jobs ORDER BY id DESC LIMIT 500", [])
+        self.rows(
+            "SELECT * FROM jobs ORDER BY CASE state WHEN 'working' THEN 0 WHEN 'waiting' THEN 1 WHEN 'error' THEN 2
+             WHEN 'queued' THEN 3 ELSE 4 END, CASE WHEN state = 'done' THEN -updated ELSE id END LIMIT 500",
+            [],
+        )
+    }
+
+    /// Lavori per stato (tutta la coda, non solo la lista) e ora dell'ultimo per stato.
+    pub fn counts(&self) -> std::collections::HashMap<String, (usize, f64)> {
+        let c = self.db.lock().unwrap();
+        let Ok(mut st) = c.prepare("SELECT state, count(*), coalesce(max(updated), 0) FROM jobs GROUP BY state") else {
+            return Default::default();
+        };
+        st.query_map([], |r| Ok((r.get::<_, String>(0)?, (r.get::<_, i64>(1)? as usize, r.get::<_, f64>(2)?))))
+            .map(|rows| rows.flatten().collect())
+            .unwrap_or_default()
+    }
+
+    pub fn ids_in(&self, state: &str) -> Vec<i64> {
+        let c = self.db.lock().unwrap();
+        let Ok(mut st) = c.prepare("SELECT id FROM jobs WHERE state=?") else { return Vec::new() };
+        st.query_map([state], |r| r.get(0)).map(|rows| rows.flatten().collect()).unwrap_or_default()
     }
 
     pub fn retry(&self, ids: &[i64]) -> Result<()> {
-        let c = self.db.lock().unwrap();
+        let mut c = self.db.lock().unwrap();
+        let c = c.transaction()?;
         for id in ids {
             c.execute("UPDATE jobs SET state='queued', message='', updated=? WHERE id=?", params![now(), id])?;
         }
-        Ok(())
+        Ok(c.commit()?)
     }
 
     pub fn remove(&self, ids: &[i64]) -> Result<()> {
-        let c = self.db.lock().unwrap();
+        let mut c = self.db.lock().unwrap();
+        let c = c.transaction()?;
         for id in ids {
             c.execute("DELETE FROM jobs WHERE id=? AND state!='working'", params![id])?;
         }
-        Ok(())
+        Ok(c.commit()?)
     }
 
     fn set(&self, id: i64, kv: &[(&str, Value)]) -> Result<()> {
