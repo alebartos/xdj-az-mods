@@ -17,7 +17,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail};
 
 use crate::child::CHILD_ARG;
-use crate::proto::{self, ERR, OK, QUIT, READY, REQUEST};
+use crate::proto::{self, BLOCK, ERR, OK, QUIT, READY, REQUEST};
 
 pub const RECYCLE: usize = 25;
 
@@ -96,27 +96,31 @@ pub struct Worker {
 
 fn reader(stdout: std::process::ChildStdout, tx: std::sync::mpsc::Sender<Msg>) {
     let mut r = BufReader::with_capacity(1 << 20, stdout);
+    let mut stems: [Vec<f32>; 4] = Default::default();
     loop {
         let msg = (|| -> std::io::Result<Msg> {
-            let tag = proto::read_tag(&mut r)?;
+            let mut tag = proto::read_tag(&mut r)?;
+            while &tag == BLOCK {
+                let total = proto::read_u64(&mut r)?.min(proto::MAX_FRAMES) as usize;
+                let len = proto::read_u64(&mut r)?.min(proto::MAX_FRAMES) as usize;
+                for s in &mut stems {
+                    if s.is_empty() {
+                        s.reserve_exact(total * 2);
+                    }
+                    s.extend(proto::read_f32s(&mut r, len * 2)?);
+                }
+                tag = proto::read_tag(&mut r)?;
+            }
             Ok(if &tag == READY {
                 Msg::Ready
             } else if &tag == OK {
                 let frames = proto::read_u64(&mut r)? as usize;
                 let secs = proto::read_f64(&mut r)?;
                 let mlx_peak = proto::read_u64(&mut r)?;
-                // a blocchi di child::CHUNK frame: blocco per blocco, le 4 sorgenti
-                let mut stems: [Vec<f32>; 4] = std::array::from_fn(|_| Vec::with_capacity(frames * 2));
-                let mut from = 0;
-                while from < frames {
-                    let len = crate::child::CHUNK.min(frames - from);
-                    for s in &mut stems {
-                        s.extend(proto::read_f32s(&mut r, len * 2)?);
-                    }
-                    from += len;
-                }
+                let stems = std::mem::take(&mut stems);
                 Msg::Done(Separated { frames, stems, secs, mlx_peak })
             } else if &tag == ERR {
+                stems = Default::default();
                 let n = proto::read_u32(&mut r)? as usize;
                 let mut b = vec![0u8; n];
                 std::io::Read::read_exact(&mut r, &mut b)?;
@@ -312,7 +316,7 @@ impl Worker {
             }
         };
         match got {
-            Ok(Msg::Done(s)) if s.frames as u64 == frames => Ok(s),
+            Ok(Msg::Done(s)) if s.frames as u64 == frames && s.stems.iter().all(|v| v.len() == pcm.len()) => Ok(s),
             Ok(Msg::Done(s)) => bail!(azm::trf!("risposta con {} frame invece di {frames}", "reply with {} frames instead of {frames}", s.frames)),
             Ok(Msg::Failed(e)) => bail!("{e}"),
             Ok(Msg::Gone(e)) => bail!("{}", p.explain(e)),

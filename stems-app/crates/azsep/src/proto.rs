@@ -5,9 +5,9 @@
 //! figlio → app, all'avvio:   `AZRD`                                (modello caricato)
 //! app → figlio:              `AZRQ` u64 frames, frames·2 f32       (separa)
 //!                            `AZQT`                                (esci)
-//! figlio → app:              `AZOK` u64 frames, f64 secondi, u64 picco MLX in byte,
-//!                                   poi, per ogni blocco di `child::CHUNK` frame, 4 × len·2 f32
-//!                                   nell'ordine [`ROLES`]
+//! figlio → app:              `AZBK` u64 frames totali, u64 len, 4 × len·2 f32 nell'ordine
+//!                                   [`ROLES`]: un tratto finito, mentre la separazione va avanti
+//!                            `AZOK` u64 frames, f64 secondi, u64 picco MLX in byte: finita
 //!                            `AZER` u32 lunghezza, messaggio UTF-8
 
 use std::io::{self, Read, Write};
@@ -15,6 +15,7 @@ use std::io::{self, Read, Write};
 pub const READY: &[u8; 4] = b"AZRD";
 pub const REQUEST: &[u8; 4] = b"AZRQ";
 pub const QUIT: &[u8; 4] = b"AZQT";
+pub const BLOCK: &[u8; 4] = b"AZBK";
 pub const OK: &[u8; 4] = b"AZOK";
 pub const ERR: &[u8; 4] = b"AZER";
 

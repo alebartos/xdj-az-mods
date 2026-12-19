@@ -145,6 +145,17 @@ pub const FAST: Profile = Profile { engine: "stemd_fast", desc: "stemd htdemucs 
 pub const NEURAL: Profile = Profile { engine: "neural_engine", desc: "htdemucs (Neural Engine)", model: azsep::child::MODEL_NEURAL };
 pub const QUALITY: Profile = Profile { engine: "stemd_quality", desc: "stemd BS-RoFormer (quality)", model: azsep::child::MODEL_QUALITY };
 
+/// Velocità della coda da (ora di fine, durata) delle ultime tracce, la più recente per prima. Salta gli
+/// intervalli che contengono una pausa (più lenti del tempo reale) e le tracce prese dall'archivio.
+fn speed_of(done: &[(f64, f64)]) -> Option<f64> {
+    let (audio, secs) = done
+        .windows(2)
+        .map(|w| (w[0].1, w[0].0 - w[1].0))
+        .filter(|(d, t)| *t > 0.0 && *d / *t > 1.0 && *d / *t < 60.0)
+        .fold((0.0, 0.0), |a, x| (a.0 + x.0, a.1 + x.1));
+    (secs > 0.0).then(|| audio / secs)
+}
+
 /// Profilo scelto nelle impostazioni (`profile`: "fast" | "neural" | "quality").
 pub fn profile(cfg: &Config) -> &'static Profile {
     match cfg.get_str("profile").as_str() {
@@ -402,6 +413,21 @@ impl Queue {
             .unwrap_or_default()
     }
 
+    /// Stima per la coda: (secondi di audio da fare, velocità misurata sulle ultime tracce fatte con
+    /// il motore attuale, in multipli del tempo reale; `None` se non ce ne sono).
+    pub fn forecast(&self) -> (f64, Option<f64>) {
+        let c = self.db.lock().unwrap();
+        let todo = c
+            .query_row("SELECT coalesce(sum(duration), 0) FROM jobs WHERE state IN ('queued','waiting','working')", [], |r| r.get(0))
+            .unwrap_or(0.0);
+        let recent = || -> rusqlite::Result<Vec<(f64, f64)>> {
+            c.prepare("SELECT updated, duration FROM jobs WHERE state='done' AND engine=? ORDER BY updated DESC LIMIT 12")?
+                .query_map([profile(&self.cfg).engine], |r| Ok((r.get(0)?, r.get::<_, Option<f64>>(1)?.unwrap_or(0.0))))?
+                .collect()
+        };
+        (todo, speed_of(&recent().unwrap_or_default()))
+    }
+
     pub fn ids_in(&self, state: &str) -> Vec<i64> {
         let c = self.db.lock().unwrap();
         let Ok(mut st) = c.prepare("SELECT id FROM jobs WHERE state=?") else { return Vec::new() };
@@ -574,7 +600,7 @@ impl Queue {
             *awake = None;
         }
         let id = job.get("id").and_then(Value::as_i64).unwrap_or(0);
-        self.set(id, &[("state", "working".into()), ("message", trf!("separazione con {}", "separating with {}", profile(&self.cfg).desc).into())])?;
+        self.set(id, &[("state", "working".into()), ("message", tr!("lettura dalla chiavetta; se macOS chiede il permesso, premi Consenti", "reading from the stick; if macOS asks for permission, press Allow").into())])?;
         match self.separate(job, worker, saving) {
             Ok(None) => {} // dall'archivio
             Ok(Some(ready)) => {
@@ -683,6 +709,7 @@ impl Queue {
         if n > MAX_TRACK_S * 44_100 {
             return Err(too_long(n as f64 / 44_100.0)); // durata nel DB di rekordbox sbagliata
         }
+        self.set(id, &[("message", trf!("separazione con {}", "separating with {}", prof.desc).into())])?;
         let t1 = Instant::now();
         let sep = worker.separate(&deck)?;
         let sep_s = t1.elapsed().as_secs_f64();
@@ -1066,6 +1093,14 @@ mod archive_tests {
         d[32..40].copy_from_slice(&fp.to_le_bytes());
         d[79] = tag;
         d
+    }
+
+    #[test]
+    fn queue_speed_skips_pauses_and_archive() {
+        // 200 s in 20 s; poi una pausa di un'ora; poi una traccia dall'archivio (0,1 s); poi 100 s in 10 s
+        let done = [(5000.0, 200.0), (4980.0, 180.0), (1380.0, 300.0), (1379.9, 100.0), (1369.9, 50.0)];
+        assert!((super::speed_of(&done).unwrap() - 10.0).abs() < 1e-6);
+        assert_eq!(super::speed_of(&done[..1]), None);
     }
 
     #[test]

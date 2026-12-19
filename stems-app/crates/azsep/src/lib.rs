@@ -4,6 +4,7 @@
 pub mod ane;
 pub mod child;
 pub mod decode;
+pub mod overlap;
 pub mod proto;
 pub mod worker;
 

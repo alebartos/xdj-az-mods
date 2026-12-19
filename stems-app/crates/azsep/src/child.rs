@@ -15,9 +15,14 @@ use std::path::Path;
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
-use stemd_core::{Audio, MlxConfig, MlxSeparator, Parts, Precision, RoformerSeparator, Separate, memory};
+use stemd_core::{Audio, Parts, Precision, RoformerSeparator, Separate, memory};
+use stemd_mlx::apply::Chunked;
+use stemd_mlx::htdemucs::{Config, HtDemucs};
+use stemd_mlx::weights::Weights;
 
-use crate::proto::{self, ERR, MAX_FRAMES, OK, QUIT, READY, REQUEST, SOURCES};
+use crate::overlap::{Block, Emit, Overlap};
+
+use crate::proto::{self, BLOCK, ERR, MAX_FRAMES, OK, QUIT, READY, REQUEST, SOURCES};
 
 /// Primo argomento che trasforma il binario nel processo figlio.
 pub const CHILD_ARG: &str = "__azsep-child";
@@ -38,59 +43,73 @@ pub const MODEL_NEURAL: &str = "htdemucs_ane";
 const OVERLAP: f32 = 0.25;
 
 enum Engine {
-    Mlx(Box<dyn Separate>),
+    Fast(Box<HtDemucs>),
+    Quality(RoformerSeparator),
     Ane(crate::ane::Ane),
-}
-
-enum Done {
-    Mlx(stemd_core::Pass),
-    Ane(crate::ane::Separated),
 }
 
 impl Engine {
     fn load(models: &Path, model: &str) -> Result<Self> {
-        Ok(if model == MODEL_NEURAL {
-            Self::Ane(crate::ane::Ane::load(models, model)?)
-        } else {
-            Self::Mlx(load_separator(models, model)?)
-        })
-    }
-
-    fn run(&mut self, mix: &Audio, parts: Parts) -> Result<Done> {
-        Ok(match self {
-            Self::Mlx(sep) => Done::Mlx(run_segments(sep.as_mut(), mix, parts)?),
-            Self::Ane(ane) => Done::Ane(ane.separate(mix)?),
-        })
-    }
-
-    /// Le 4 sorgenti, nell'ordine [`SOURCES`], sui campioni `from..to`.
-    fn block(&self, done: &Done, mix: &Audio, from: usize, to: usize) -> Result<Vec<Audio>> {
-        match (self, done) {
-            (Self::Mlx(sep), Done::Mlx(pass)) => {
-                // stemd vuole il tratto from..to del mix (serve per il resto "other" del RoFormer)
-                let part = Audio::new(mix.data.iter().map(|c| c[from..to].to_vec()).collect(), mix.sample_rate);
-                let stems = sep.stems(pass, &part, from, to)?;
-                SOURCES
-                    .iter()
-                    .map(|s| stems.stem(s).cloned().with_context(|| azm::trf!("manca la sorgente {s}", "missing source {s}")))
-                    .collect()
+        Ok(match model {
+            MODEL_NEURAL => Self::Ane(crate::ane::Ane::load(models, model)?),
+            MODEL_QUALITY => Self::Quality(RoformerSeparator::load(models, model, Precision::F16, OVERLAP)?),
+            _ => {
+                // come MlxSeparator di stemd; f16 come Stemd.app: identico bit per bit
+                let weights = Weights::load(&models.join(format!("{model}.safetensors")))?.cast(Precision::F16)?;
+                if weights.models() != 1 {
+                    bail!("{model}: {} models", weights.models());
+                }
+                Self::Fast(Box::new(HtDemucs::load(&weights, "model_0", Config { precision: Precision::F16, ..Config::default() })?))
             }
-            (_, Done::Ane(s)) => s.block(&SOURCES, from, to),
-            (Self::Ane(_), Done::Mlx(_)) => unreachable!(),
+        })
+    }
+
+    /// Separa e consegna i tratti finiti a `emit`, in ordine.
+    fn run(&mut self, mix: &Audio, emit: &mut Emit) -> Result<()> {
+        match self {
+            Self::Fast(net) => fast(net, mix, emit),
+            Self::Quality(sep) => quality(sep, mix, emit),
+            Self::Ane(ane) => ane.separate(mix, emit),
         }
     }
 }
 
-fn load_separator(models: &Path, model: &str) -> Result<Box<dyn Separate>> {
-    Ok(if model == MODEL_QUALITY {
-        Box::new(RoformerSeparator::load(models, model, Precision::F16, OVERLAP)?)
-    } else {
-        let config = MlxConfig {
-            precision: Precision::F16, // come Stemd.app: identico bit per bit
-            ..MlxConfig::default()
-        };
-        Box::new(MlxSeparator::load(models, model, config)?)
-    })
+/// htdemucs sulla GPU: mentre calcola un segmento, la CPU somma il precedente.
+fn fast(net: &HtDemucs, mix: &Audio, emit: &mut Emit) -> Result<()> {
+    let mut sum = Overlap::new(mix, net.chunk())?;
+    let mut last = None;
+    for k in 0..sum.grid.len() {
+        let out = net.separate_chunk(&sum.window(mix, k)?)?;
+        mlx_rs::transforms::async_eval([&out])?;
+        if let Some((j, prev)) = last.replace((k, out)) {
+            sum.add(j, &prev, emit)?;
+        }
+        memory::release();
+    }
+    if let Some((j, prev)) = last {
+        sum.add(j, &prev, emit)?;
+    }
+    Ok(())
+}
+
+/// BS-RoFormer di stemd: tiene tutta la traccia, poi la consegna a blocchi.
+fn quality(sep: &mut RoformerSeparator, mix: &Audio, emit: &mut Emit) -> Result<()> {
+    let parts = Parts::parse("drums,bass,other,vocals").map_err(anyhow::Error::msg)?;
+    let pass = run_segments(sep, mix, parts)?;
+    let n = mix.frames();
+    for from in (0..n).step_by(CHUNK) {
+        let to = (from + CHUNK).min(n);
+        // stemd vuole il tratto from..to del mix (serve per il resto "other" del RoFormer)
+        let part = Audio::new(mix.data.iter().map(|c| c[from..to].to_vec()).collect(), mix.sample_rate);
+        let stems = sep.stems(&pass, &part, from, to)?;
+        let mut block: Block = Default::default();
+        for (b, source) in block.iter_mut().zip(SOURCES) {
+            let a = stems.stem(source).with_context(|| azm::trf!("manca la sorgente {source}", "missing source {source}"))?;
+            b.extend((0..to - from).flat_map(|j| [a.data[0][j], a.data[1][j]]));
+        }
+        emit(&block)?;
+    }
+    Ok(())
 }
 
 /// Da chiamare all'inizio di `main` di ogni binario che usa [`crate::Worker`]:
@@ -184,7 +203,6 @@ fn child_main(models: &Path, model: &str) -> Result<()> {
 
     let mut sep = Engine::load(models, model)
         .with_context(|| azm::trf!("caricamento modello {model} da {}", "loading model {model} from {}", models.display()))?;
-    let parts = Parts::parse("drums,bass,other,vocals").map_err(anyhow::Error::msg)?;
     out.write_all(READY)?;
     out.flush()?;
 
@@ -218,11 +236,19 @@ fn child_main(models: &Path, model: &str) -> Result<()> {
         reset_peak();
         let t0 = Instant::now();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            sep.run(&mix, parts)
+            sep.run(&mix, &mut |b| {
+                out.write_all(BLOCK)?;
+                out.write_all(&frames.to_le_bytes())?;
+                out.write_all(&(b[0].len() as u64 / 2).to_le_bytes())?;
+                for stem in b {
+                    proto::write_f32s(&mut out, stem)?;
+                }
+                Ok(())
+            })
         }));
         let secs = t0.elapsed().as_secs_f64();
-        let pass = match result {
-            Ok(Ok(p)) => p,
+        match result {
+            Ok(Ok(())) => {}
             Ok(Err(e)) => {
                 send_err(&mut out, &format!("{e:#}"))?;
                 memory::release();
@@ -238,37 +264,21 @@ fn child_main(models: &Path, model: &str) -> Result<()> {
                 memory::release();
                 continue;
             }
-        };
+        }
         let peak = memory::peak();
 
         out.write_all(OK)?;
         out.write_all(&frames.to_le_bytes())?;
         out.write_all(&secs.to_bits().to_le_bytes())?;
         out.write_all(&(peak as u64).to_le_bytes())?;
-        // Stem a blocchi di CHUNK frame (ordine: blocco, poi sorgente): in memoria c'è un solo
-        // blocco alla volta invece dell'intera traccia ×4 (+ copie di stemd). I campioni di un
-        // intervallo sono identici a quelli dell'estrazione dell'intera traccia.
-        let mut buf = Vec::with_capacity(CHUNK * 8);
-        for from in (0..n).step_by(CHUNK) {
-            let to = (from + CHUNK).min(n);
-            for a in sep.block(&pass, &mix, from, to)? {
-                buf.clear();
-                for j in 0..to - from {
-                    buf.extend_from_slice(&a.data[0][j].to_le_bytes());
-                    buf.extend_from_slice(&a.data[1][j].to_le_bytes());
-                }
-                out.write_all(&buf)?;
-            }
-        }
         out.flush()?;
-        drop(pass);
         drop(mix);
         memory::release();
     }
 }
 
-/// Frame per blocco di stem restituito all'app (30 s).
-pub const CHUNK: usize = 30 * 44_100;
+/// Frame per blocco di stem del profilo quality (30 s).
+const CHUNK: usize = 30 * 44_100;
 
 /// Come `stemd_core::whole_track`, ma senza estrarre subito tutta la traccia, e con la cache
 /// MLX restituita ogni `AZSEP_RELEASE_EVERY` segmenti (memoria: Mac da 8 GB).

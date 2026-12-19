@@ -179,8 +179,10 @@ fn batch(models: &Path, files: &[String]) -> Result<()> {
         let dur = pcm.len() as f64 / 88_200.0;
         let s = w.separate(&pcm)?;
         audio += dur;
+        // impronta FNV-1a degli stem: due versioni del programma danno lo stesso audio?
+        let hash = s.stems.iter().flatten().fold(0xcbf2_9ce4_8422_2325u64, |h, v| (h ^ u64::from(v.to_bits())).wrapping_mul(0x0100_0000_01b3));
         println!(
-            "{:40} {:5.0} s · decodifica {dec:4.1} s · separazione {:5.1} s · totale {:5.1} s · MLX {:4.0} MB",
+            "{:40} {:5.0} s · decodifica {dec:4.1} s · separazione {:5.1} s · totale {:5.1} s · MLX {:4.0} MB · {hash:016x}",
             Path::new(f).file_name().unwrap().to_string_lossy().chars().take(40).collect::<String>(),
             dur,
             s.secs,

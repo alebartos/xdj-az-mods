@@ -293,6 +293,8 @@ struct App {
     jobs: Vec<Map<String, Value>>,
     /// stato -> (quanti, ultimo aggiornamento) su tutta la coda
     counts: HashMap<String, (usize, f64)>,
+    /// secondi di audio in coda e velocità misurata, vedi [`Queue::forecast`]
+    forecast: (f64, Option<f64>),
     log_open: bool,
     /// set nell'archivio degli stem
     archived: i64,
@@ -367,7 +369,7 @@ impl App {
             cfg, q, worker_err,
             usbs: Vec::new(), usb: None, last_scan: long_ago,
             lib: None, loading: None, lib_err: None, cur: None, collapsed: HashSet::new(), sel: HashSet::new(),
-            jobs: Vec::new(), counts: HashMap::new(), log_open: false, archived: 0, visited: HashSet::new(), unused_n: 0, archive_open: false, unused: Vec::new(), unused_sel: HashSet::new(), arch_size: (0, 0.0), log: Vec::new(), last_poll: long_ago, last_done: 0.0,
+            jobs: Vec::new(), counts: HashMap::new(), forecast: (0.0, None), log_open: false, archived: 0, visited: HashSet::new(), unused_n: 0, archive_open: false, unused: Vec::new(), unused_sel: HashSet::new(), arch_size: (0, 0.0), log: Vec::new(), last_poll: long_ago, last_done: 0.0,
             settings_open: false, s_mode: String::new(), s_fast_bg: true, s_confirm: String::new(), s_err: None,
             confirm_redo: false, notice: None, profile_now, has_neural: false, real_now, demo_paused: None,
             export: None, export_confirm: String::new(),
@@ -451,6 +453,7 @@ impl App {
             self.last_poll = Instant::now();
             self.jobs = q.list().unwrap_or_default();
             self.counts = q.counts();
+            self.forecast = q.forecast();
             self.archived = q.archive_count();
             self.unused_n = q.archive_unused().len();
             self.log = q.read_log(60);
@@ -1048,6 +1051,11 @@ impl App {
         let count = |s: &str| self.counts.get(s).map_or(0, |c| c.0);
         let (queued, done, errors) = (count("queued") + count("waiting"), count("done"), count("error"));
         let paused = self.paused();
+        let speed = self.forecast.1.unwrap_or(match self.profile_now.as_str() {
+            "quality" => 1.9,
+            "neural" => 10.5,
+            _ => 9.5,
+        });
 
         // la più recente: quella prima può essere ancora in scrittura
         let working = self.jobs.iter().rfind(|j| get(j, "state") == "working").cloned();
@@ -1073,11 +1081,6 @@ impl App {
                     });
                     let since = j.get("updated").and_then(Value::as_f64).map(|u| (now_s() - u).max(0.0)).unwrap_or(0.0);
                     let dur = j.get("duration").and_then(Value::as_f64).unwrap_or(0.0);
-                    let speed = match self.profile_now.as_str() {
-                        "quality" => 1.9,
-                        "neural" => 11.5,
-                        _ => 9.5,
-                    };
                     let expect = (dur / speed).max(1.0) + 3.0;
                     ui.add_space(4.0);
                     thin_bar(ui, ui.available_width(), (since / expect).min(0.97) as f32, pal::ACCENT);
@@ -1115,6 +1118,11 @@ impl App {
                     });
             }
         });
+        if queued > 0 {
+            ui.add_space(6.0);
+            let left = fmt_total(((self.forecast.0 / speed) as i64).max(60));
+            ui.label(RichText::new(trf!("Tempo rimanente: circa {left}", "Time left: about {left}")).size(12.0).color(pal::MUTED));
+        }
         ui.add_space(8.0);
         let (mut retry, mut clear, mut export) = (false, false, false);
         ui.horizontal(|ui| {
@@ -1574,6 +1582,7 @@ mod snapshot {
             let e = a.counts.entry(j.get("state").and_then(Value::as_str).unwrap_or("").to_owned()).or_default();
             e.0 += 1;
         }
+        a.forecast = (834.0, Some(9.8));
         a.log = vec!["2026-11-17 19:40:02 app started (mode test)\n".into()];
         if state == "archive" {
             a.unused_n = 3;
