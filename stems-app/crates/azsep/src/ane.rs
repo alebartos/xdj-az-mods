@@ -19,7 +19,7 @@ use objc2_core_ml::{
 };
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString, NSURL};
 use stemd_core::{Audio, Normalisation};
-use stemd_mlx::apply::{Accumulator, DEFAULT_OVERLAP, Grid, pad_window};
+use stemd_mlx::apply::{DEFAULT_OVERLAP, Grid, pad_window};
 use stemd_mlx::spectral::Spectral;
 
 /// Campioni per segmento (7,8 s), fissati nel modello convertito.
@@ -40,7 +40,11 @@ pub struct Ane {
 
 /// Traccia separata: i blocchi si estraggono con [`Separated::block`].
 pub struct Separated {
-    acc: Accumulator,
+    /// Somma pesata dei segmenti: 4 sorgenti × 2 canali, un piano di `frames` campioni ciascuno.
+    /// In RAM e non con l'`Accumulator` di stemd: quello riscrive tutta la traccia sulla GPU a ogni
+    /// segmento, e il traffico in memoria rallenta il chip.
+    planes: Vec<Vec<f32>>,
+    weight: Vec<f32>,
     norm: Normalisation,
 }
 
@@ -86,10 +90,11 @@ impl Ane {
     pub fn separate(&self, mix: &Audio) -> Result<Separated> {
         let norm = Normalisation::of(mix);
         let grid = Grid::new(i32::try_from(mix.frames())?, SEG, DEFAULT_OVERLAP)?;
-        let mut acc = Accumulator::new(grid, 1, SOURCES, 2)?;
+        let n = mix.frames();
+        let mut sum = Separated { planes: vec![vec![0.0; n]; 2 * SOURCES as usize], weight: vec![0.0; n], norm };
         let mut pending = None;
         let mut finish = |k: usize, stats: Stats, (y, yt): Pair| -> Result<()> {
-            acc.add(k, &self.compose(&stats, &y, &yt)?)?;
+            sum.add(&grid, k, &to_vec(&self.compose(&stats, &y, &yt)?)?);
             stemd_core::memory::release();
             Ok(())
         };
@@ -114,7 +119,7 @@ impl Ane {
         if let Some((j, s, out)) = pending {
             finish(j, s, out)?;
         }
-        Ok(Separated { acc, norm })
+        Ok(sum)
     }
 
     /// Segmento `k` della traccia -> ingressi della rete (come `HtDemucs::forward` di stemd).
@@ -149,15 +154,32 @@ impl Ane {
 }
 
 impl Separated {
+    /// Aggiunge il segmento `k` con il peso triangolare di demucs (come l'`Accumulator` di stemd).
+    fn add(&mut self, grid: &Grid, k: usize, out: &[f32]) {
+        let p = grid.placement(k);
+        let (seg, at, take, trim) = (SEG as usize, p.offset as usize, p.take as usize, (p.offset - p.start) as usize);
+        let half = seg / 2;
+        let w: Vec<f32> = (0..take).map(|i| if i < half { i + 1 } else { seg - i } as f32 / half as f32).collect();
+        for (plane, seg_out) in self.planes.iter_mut().zip(out.chunks_exact(seg)) {
+            for ((o, v), w) in plane[at..at + take].iter_mut().zip(&seg_out[trim..]).zip(&w) {
+                *o += v * w;
+            }
+        }
+        for (o, w) in self.weight[at..at + take].iter_mut().zip(&w) {
+            *o += w;
+        }
+    }
+
     /// Le sorgenti nell'ordine chiesto, sui campioni `from..to`.
     pub fn block(&self, names: &[&str], from: usize, to: usize) -> Result<Vec<Audio>> {
-        let n = to - from;
-        let flat = to_vec(&self.acc.range(i32::try_from(from)?, i32::try_from(to)?)?)?;
         names
             .iter()
             .map(|name| {
                 let s = ORDER.iter().position(|o| o == name).with_context(|| format!("source {name}"))?;
-                let plane = |c: usize| flat[(2 * s + c) * n..(2 * s + c + 1) * n].iter().map(|&v| self.norm.restore(v)).collect();
+                let plane = |c: usize| {
+                    let p = self.planes[2 * s + c][from..to].iter().zip(&self.weight[from..to]);
+                    p.map(|(v, w)| self.norm.restore(v / w)).collect()
+                };
                 Ok(Audio::new(vec![plane(0), plane(1)], crate::decode::SR))
             })
             .collect()
@@ -270,6 +292,19 @@ unsafe fn rows<T: Copy>(a: &MLMultiArray, f: impl Fn(T) -> f32) -> Result<Vec<f3
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Segmenti costanti sommati devono dare la stessa costante ovunque, ultimo segmento corto compreso.
+    #[test]
+    fn overlap_is_flat() {
+        let n = SEG as usize * 2 + 12_345;
+        let grid = Grid::new(n as i32, SEG, DEFAULT_OVERLAP).unwrap();
+        let mut s = Separated { planes: vec![vec![0.0; n]; 8], weight: vec![0.0; n], norm: Normalisation::new(0.0, 1.0) };
+        for k in 0..grid.len() {
+            s.add(&grid, k, &vec![0.5; 8 * SEG as usize]);
+        }
+        let out = s.block(&["vocals"], 0, n).unwrap();
+        assert!(out[0].data.iter().flatten().all(|v| (v - 0.5).abs() < 1e-5));
+    }
 
     /// prepare + compose senza rete: con l'ingresso come uscita si deve riavere il mix.
     #[test]

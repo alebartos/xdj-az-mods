@@ -76,8 +76,8 @@ the tracks on your rekordbox USB stick.
   [stemd](https://github.com/nsaintot/stemd) (MLX), and writes the masks.
   **Fast** profile (htdemucs): ~9× real time on an M1. **Quality** profile (BS-RoFormer):
   ~2× real time. Peak memory ~1.4 GB, so it runs on an 8 GB Mac.
-  Optional **Neural** profile: the same htdemucs network on the Neural Engine through Core ML,
-  which leaves the GPU almost free. Its first start takes ~30 s more. It computes in 16 bits and
+  Optional **Neural** profile (~12× real time): the same htdemucs network on the Neural Engine
+  through Core ML, which leaves the GPU almost free. Its first start takes ~30 s more. It computes in 16 bits and
   can differ from Fast where the network hesitates between voice and melody.
 - **Test mode** by default: sets go to a mirror folder on the Mac. **Copy to stick** then copies
   them (only new or changed sets, atomic writes), and can also install the deck module set
