@@ -1,7 +1,7 @@
 //! Prove della tappa 2 (processo figlio + decodifica come il deck).
 //!
 //!   azsep-test decode <audio> <mix.f32 di riferimento>
-//!   azsep-test separate <cartella modelli> <audio> [<cartella riferimento>] [--quality]
+//!   azsep-test separate <cartella modelli> <audio> [<cartella riferimento>] [--quality|--neural]
 //!   azsep-test recovery <cartella modelli> <audio>
 //!   azsep-test batch <cartella modelli> <audio>...
 //!   azsep-test resample <in.f32> <da Hz> <a Hz> <out.f32>
@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+use azsep::child::{MODEL_FAST, MODEL_NEURAL, MODEL_QUALITY};
 use azsep::proto::ROLES;
 use azsep::{Worker, deck_decode};
 
@@ -38,6 +39,16 @@ fn maxrss_mb(who: i32) -> f64 {
     ru.ru_maxrss as f64 / 1_048_576.0 // macOS: byte
 }
 
+/// Worker delle prove: AZSEP_MODEL sceglie il modello, AZSEP_CACHE la cartella di Core ML.
+fn worker(models: &Path) -> Worker {
+    let mut w = Worker::new(models, log);
+    w.cache = std::env::var_os("AZSEP_CACHE").map(PathBuf::from);
+    if let Ok(m) = std::env::var("AZSEP_MODEL") {
+        w.model = m;
+    }
+    w
+}
+
 fn log(s: &str) {
     eprintln!("  [log] {s}");
 }
@@ -47,7 +58,7 @@ fn separate(models: &Path, audio: &Path, reference: Option<&Path>, model: &str) 
     let pcm = deck_decode(audio, Some(44_100))?;
     let t_dec = t0.elapsed().as_secs_f64();
     let dur = pcm.len() as f64 / 2.0 / 44_100.0;
-    let mut w = Worker::new(models, log);
+    let mut w = worker(models);
     w.model = model.into();
     for run in 1..=2 {
         let t = Instant::now();
@@ -80,7 +91,7 @@ fn separate(models: &Path, audio: &Path, reference: Option<&Path>, model: &str) 
 fn clip(models: &Path, audio: &Path) -> Result<(Worker, Vec<f32>)> {
     let mut pcm = deck_decode(audio, Some(44_100))?;
     pcm.truncate(44_100 * 2 * 30); // 30 s bastano per le prove di ripresa
-    Ok((Worker::new(models, log), pcm))
+    Ok((worker(models), pcm))
 }
 
 fn recovery(models: &Path, audio: &Path) -> Result<()> {
@@ -158,7 +169,7 @@ fn recovery(models: &Path, audio: &Path) -> Result<()> {
 }
 
 fn batch(models: &Path, files: &[String]) -> Result<()> {
-    let mut w = Worker::new(models, log);
+    let mut w = worker(models);
     let t_all = Instant::now();
     let mut audio = 0.0;
     for f in files {
@@ -210,9 +221,9 @@ fn main() -> Result<()> {
             Ok(())
         }
         Some("separate") if a.len() >= 3 => {
-            let q = a.iter().any(|x| x == "--quality");
-            let rest: Vec<&String> = a.iter().filter(|x| *x != "--quality").collect();
-            let model = if q { azsep::child::MODEL_QUALITY } else { azsep::child::MODEL_FAST };
+            let has = |f: &str| a.iter().any(|x| x == f);
+            let rest: Vec<&String> = a.iter().filter(|x| !x.starts_with("--")).collect();
+            let model = if has("--quality") { MODEL_QUALITY } else if has("--neural") { MODEL_NEURAL } else { MODEL_FAST };
             separate(Path::new(rest[1]), Path::new(rest[2]), rest.get(3).map(|s| Path::new(s.as_str())), model)
         }
         Some("recovery") if a.len() == 3 => recovery(Path::new(&a[1]), Path::new(&a[2])),

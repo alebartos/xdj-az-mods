@@ -32,8 +32,54 @@ pub const MEMORY_LIMIT: usize = 1024 << 20;
 /// (come Stemd.app "quality"). Entrambi f16 e overlap 0,25, come Stemd.app su Metal.
 pub const MODEL_FAST: &str = "htdemucs";
 pub const MODEL_QUALITY: &str = "stemd_roformer";
+/// htdemucs sul Neural Engine (`<nome>.mlmodelc`, vedi [`crate::ane`]).
+pub const MODEL_NEURAL: &str = "htdemucs_ane";
 /// = stemd_mlx::apply::DEFAULT_OVERLAP (il valore di Stemd.app)
 const OVERLAP: f32 = 0.25;
+
+enum Engine {
+    Mlx(Box<dyn Separate>),
+    Ane(crate::ane::Ane),
+}
+
+enum Done {
+    Mlx(stemd_core::Pass),
+    Ane(crate::ane::Separated),
+}
+
+impl Engine {
+    fn load(models: &Path, model: &str) -> Result<Self> {
+        Ok(if model == MODEL_NEURAL {
+            Self::Ane(crate::ane::Ane::load(models, model)?)
+        } else {
+            Self::Mlx(load_separator(models, model)?)
+        })
+    }
+
+    fn run(&mut self, mix: &Audio, parts: Parts) -> Result<Done> {
+        Ok(match self {
+            Self::Mlx(sep) => Done::Mlx(run_segments(sep.as_mut(), mix, parts)?),
+            Self::Ane(ane) => Done::Ane(ane.separate(mix)?),
+        })
+    }
+
+    /// Le 4 sorgenti, nell'ordine [`SOURCES`], sui campioni `from..to`.
+    fn block(&self, done: &Done, mix: &Audio, from: usize, to: usize) -> Result<Vec<Audio>> {
+        match (self, done) {
+            (Self::Mlx(sep), Done::Mlx(pass)) => {
+                // stemd vuole il tratto from..to del mix (serve per il resto "other" del RoFormer)
+                let part = Audio::new(mix.data.iter().map(|c| c[from..to].to_vec()).collect(), mix.sample_rate);
+                let stems = sep.stems(pass, &part, from, to)?;
+                SOURCES
+                    .iter()
+                    .map(|s| stems.stem(s).cloned().with_context(|| azm::trf!("manca la sorgente {s}", "missing source {s}")))
+                    .collect()
+            }
+            (_, Done::Ane(s)) => s.block(&SOURCES, from, to),
+            (Self::Ane(_), Done::Mlx(_)) => unreachable!(),
+        }
+    }
+}
 
 fn load_separator(models: &Path, model: &str) -> Result<Box<dyn Separate>> {
     Ok(if model == MODEL_QUALITY {
@@ -136,7 +182,7 @@ fn child_main(models: &Path, model: &str) -> Result<()> {
     }
     let fault_kind = std::env::var("AZSEP_FAULT").unwrap_or_default();
 
-    let mut sep = load_separator(models, model)
+    let mut sep = Engine::load(models, model)
         .with_context(|| azm::trf!("caricamento modello {model} da {}", "loading model {model} from {}", models.display()))?;
     let parts = Parts::parse("drums,bass,other,vocals").map_err(anyhow::Error::msg)?;
     out.write_all(READY)?;
@@ -172,7 +218,7 @@ fn child_main(models: &Path, model: &str) -> Result<()> {
         reset_peak();
         let t0 = Instant::now();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            run_segments(sep.as_mut(), &mix, parts)
+            sep.run(&mix, parts)
         }));
         let secs = t0.elapsed().as_secs_f64();
         let pass = match result {
@@ -205,11 +251,7 @@ fn child_main(models: &Path, model: &str) -> Result<()> {
         let mut buf = Vec::with_capacity(CHUNK * 8);
         for from in (0..n).step_by(CHUNK) {
             let to = (from + CHUNK).min(n);
-            // stemd vuole il tratto from..to del mix (serve per il resto "other" del RoFormer)
-            let part = Audio::new(mix.data.iter().map(|c| c[from..to].to_vec()).collect(), mix.sample_rate);
-            let stems = sep.stems(&pass, &part, from, to)?;
-            for source in SOURCES {
-                let a = stems.stem(source).with_context(|| azm::trf!("manca la sorgente {source}", "missing source {source}"))?;
+            for a in sep.block(&pass, &mix, from, to)? {
                 buf.clear();
                 for j in 0..to - from {
                     buf.extend_from_slice(&a.data[0][j].to_le_bytes());

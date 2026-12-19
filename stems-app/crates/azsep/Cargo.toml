@@ -10,7 +10,14 @@ description = "Separazione htdemucs (profilo fast di stemd) per gli stem a masch
 azm = { path = "../azm" }
 anyhow = "1"
 stemd-core = { git = "https://github.com/nsaintot/stemd", tag = "v0.2.0" }
+stemd-mlx = { git = "https://github.com/nsaintot/stemd", tag = "v0.2.0" }
+mlx-rs = { version = "0.25", features = ["metal", "safetensors"] }
 mlx-sys = "0.2"
+half = "2"
+# Core ML: the engine that runs on the Neural Engine
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSError", "NSObject", "NSString", "NSURL", "NSValue"] }
+objc2-core-ml = { version = "0.3", default-features = false, features = ["std", "MLModel", "MLModelConfiguration", "MLMultiArray", "MLFeatureProvider", "MLDictionaryFeatureProvider", "MLFeatureValue"] }
 libc = "0.2"
 # Decodifica in Rust (MP3 patchato senza taglio a ±1, vedi app-rs/vendor/README.md)
 symphonia = { version = "0.5", features = ["mp3", "aac", "isomp4", "flac", "alac", "wav", "aiff", "pcm"] }

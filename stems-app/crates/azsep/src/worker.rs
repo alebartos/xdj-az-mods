@@ -85,6 +85,9 @@ pub struct Worker {
     pub recycle: usize,
     /// Se diventa true, la separazione in corso viene interrotta (figlio chiuso) con [`Cancelled`].
     pub cancel: Option<Arc<AtomicBool>>,
+    /// Cartella dove Core ML tiene il modello preparato per il chip (il primo avvio dura ~30 s,
+    /// i successivi meno di 1 s). `None` = ~/Library/Caches, sul disco interno.
+    pub cache: Option<PathBuf>,
     proc: Option<Proc>,
     count: usize,
     fault: Option<String>,
@@ -142,10 +145,11 @@ impl Worker {
             models: models.into(),
             model: "htdemucs".into(),
             timeout: Duration::from_secs(900),
-            load_timeout: Duration::from_secs(120),
+            load_timeout: Duration::from_secs(300),
             tries: 3,
             recycle: RECYCLE,
             cancel: None,
+            cache: None,
             proc: None,
             count: 0,
             fault: None,
@@ -170,6 +174,9 @@ impl Worker {
         cmd.env(azm::i18n::ENV, azm::i18n::code());
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         cmd.env_remove("AZSEP_FAULT");
+        if let Some(d) = &self.cache {
+            cmd.env("CFFIXED_USER_HOME", d);
+        }
         if let Some(f) = self.fault.take() {
             cmd.env("AZSEP_FAULT", f);
         }

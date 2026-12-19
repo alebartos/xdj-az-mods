@@ -32,7 +32,10 @@ M16="${AZSTEM_MODELS:-$STEMS_APP/models}"
 mkdir -p "$APP/Contents/Resources/models"
 cp "$M16/htdemucs.safetensors" "$APP/Contents/Resources/models/"
 [ -f "$M16/stemd_roformer.safetensors" ] && cp "$M16/stemd_roformer.safetensors" "$APP/Contents/Resources/models/" \
-  || echo "note: no stemd_roformer.safetensors: only the Fast profile will work"
+  || echo "note: no stemd_roformer.safetensors: the Quality profile will not work"
+# Neural Engine model, made by stems-app/tools/ane_model.py; without it the app hides the Neural button
+[ -d "$M16/htdemucs_ane.mlmodelc" ] && cp -R "$M16/htdemucs_ane.mlmodelc" "$APP/Contents/Resources/models/" \
+  || echo "note: no htdemucs_ane.mlmodelc: no Neural profile"
 
 VER=$(grep -m1 '^version' "$STEMS_APP/Cargo.toml" | cut -d'"' -f2)
 cat > "$APP/Contents/Info.plist" <<EOF

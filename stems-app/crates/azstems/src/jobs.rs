@@ -141,11 +141,17 @@ pub struct Profile {
     pub model: &'static str,
 }
 pub const FAST: Profile = Profile { engine: "stemd_fast", desc: "stemd htdemucs (fast)", model: azsep::child::MODEL_FAST };
+/// Stesso modello di FAST, ma la rete gira sul Neural Engine (GPU libera).
+pub const NEURAL: Profile = Profile { engine: "neural_engine", desc: "htdemucs (Neural Engine)", model: azsep::child::MODEL_NEURAL };
 pub const QUALITY: Profile = Profile { engine: "stemd_quality", desc: "stemd BS-RoFormer (quality)", model: azsep::child::MODEL_QUALITY };
 
-/// Profilo scelto nelle impostazioni (`profile`: "fast" | "quality").
+/// Profilo scelto nelle impostazioni (`profile`: "fast" | "neural" | "quality").
 pub fn profile(cfg: &Config) -> &'static Profile {
-    if cfg.get_str("profile") == "quality" { &QUALITY } else { &FAST }
+    match cfg.get_str("profile").as_str() {
+        "quality" => &QUALITY,
+        "neural" => &NEURAL,
+        _ => &FAST,
+    }
 }
 /// Stop/Continua: condiviso tra finestra e worker (stesso processo), salvato come `paused`.
 static PAUSED: std::sync::LazyLock<Arc<AtomicBool>> = std::sync::LazyLock::new(|| Arc::new(AtomicBool::new(false)));
@@ -483,6 +489,7 @@ impl Queue {
         };
         let mut worker = azsep::Worker::new(models, log);
         worker.cancel = Some(PAUSED.clone());
+        worker.cache = Some(self.dir.join("coreml")); // accanto ai dati dell'app, non sul disco interno
         let mut idle_since = Instant::now();
         let mut saving = None;
         let mut awake = None;

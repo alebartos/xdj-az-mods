@@ -315,6 +315,8 @@ struct App {
     confirm_redo: bool,
     notice: Option<(String, Instant)>,
     profile_now: String,
+    /// il modello per il Neural Engine è installato
+    has_neural: bool,
     real_now: bool,
     /// solo demo: stato di pausa finto
     demo_paused: Option<bool>,
@@ -334,6 +336,7 @@ impl App {
     fn new(cfg: Config, models: PathBuf) -> anyhow::Result<Self> {
         let q = Queue::open(cfg.clone())?;
         let worker_err = Arc::new(Mutex::new(None));
+        let has_neural = models.join(format!("{}.mlmodelc", azsep::child::MODEL_NEURAL)).is_dir();
         {
             let (cfg, err) = (cfg.clone(), worker_err.clone());
             std::thread::Builder::new().name("worker".into()).spawn(move || match Queue::open_worker(cfg) {
@@ -346,13 +349,19 @@ impl App {
             })?;
         }
         let mut app = Self::blank(cfg, Some(q), worker_err);
+        app.has_neural = has_neural;
         app.scan_usbs();
         Ok(app)
     }
 
     fn blank(cfg: Config, q: Option<Queue>, worker_err: Arc<Mutex<Option<String>>>) -> Self {
         let long_ago = Instant::now().checked_sub(Duration::from_secs(60)).unwrap_or_else(Instant::now);
-        let profile_now = if profile(&cfg).engine == "stemd_quality" { "quality" } else { "fast" }.to_owned();
+        let profile_now = match profile(&cfg).model {
+            azsep::child::MODEL_QUALITY => "quality",
+            azsep::child::MODEL_NEURAL => "neural",
+            _ => "fast",
+        }
+        .to_owned();
         let real_now = cfg.real_mode();
         Self {
             cfg, q, worker_err,
@@ -360,7 +369,7 @@ impl App {
             lib: None, loading: None, lib_err: None, cur: None, collapsed: HashSet::new(), sel: HashSet::new(),
             jobs: Vec::new(), counts: HashMap::new(), log_open: false, archived: 0, visited: HashSet::new(), unused_n: 0, archive_open: false, unused: Vec::new(), unused_sel: HashSet::new(), arch_size: (0, 0.0), log: Vec::new(), last_poll: long_ago, last_done: 0.0,
             settings_open: false, s_mode: String::new(), s_fast_bg: true, s_confirm: String::new(), s_err: None,
-            confirm_redo: false, notice: None, profile_now, real_now, demo_paused: None,
+            confirm_redo: false, notice: None, profile_now, has_neural: false, real_now, demo_paused: None,
             export: None, export_confirm: String::new(),
         }
     }
@@ -797,8 +806,12 @@ impl App {
                     let mut pick = None;
                     for (key, text, tip) in [
                         ("quality", tr!("Qualità", "Quality"), tr!("BS-RoFormer · ~2x tempo reale · più pulito", "BS-RoFormer · ~2x real time · cleaner")),
+                        ("neural", "Neural", tr!("htdemucs sul Neural Engine · più rapido e meno memoria · il primo avvio richiede ~30 s in più", "htdemucs on the Neural Engine · faster, less memory · the first start takes ~30 s more")),
                         ("fast", tr!("Veloce", "Fast"), tr!("htdemucs · ~10x tempo reale", "htdemucs · ~10x real time")),
                     ] {
+                        if key == "neural" && !self.has_neural {
+                            continue;
+                        }
                         let on = self.profile_now == key;
                         let b = egui::Button::new(
                             RichText::new(text)
@@ -986,7 +999,7 @@ impl App {
                 let (txt, col) = match t.status.as_str() {
                     "azm" | "both" => {
                         let e = t.engine.to_lowercase();
-                        let kind = if e.contains("roformer") || e.contains("quality") { tr!("Qualità", "Quality") } else if e.contains("demucs") { tr!("Veloce", "Fast") } else { "AZM" };
+                        let kind = if e.contains("roformer") || e.contains("quality") { tr!("Qualità", "Quality") } else if e.contains("neural") { "Neural" } else if e.contains("demucs") { tr!("Veloce", "Fast") } else { "AZM" };
                         let date = t.created.get(5..10).map(|d| format!(" · {}/{}", &d[3..5], &d[0..2])).unwrap_or_default();
                         (format!("✓ {kind}{date}{}", if t.status == "both" { " + ogg" } else { "" }), if kind == tr!("Qualità", "Quality") { pal::PURPLE } else { pal::GREEN })
                     }
@@ -1060,7 +1073,11 @@ impl App {
                     });
                     let since = j.get("updated").and_then(Value::as_f64).map(|u| (now_s() - u).max(0.0)).unwrap_or(0.0);
                     let dur = j.get("duration").and_then(Value::as_f64).unwrap_or(0.0);
-                    let speed = if self.profile_now == "quality" { 1.9 } else { 9.5 };
+                    let speed = match self.profile_now.as_str() {
+                        "quality" => 1.9,
+                        "neural" => 11.5,
+                        _ => 9.5,
+                    };
                     let expect = (dur / speed).max(1.0) + 3.0;
                     ui.add_space(4.0);
                     thin_bar(ui, ui.available_width(), (since / expect).min(0.97) as f32, pal::ACCENT);
@@ -1322,7 +1339,7 @@ impl App {
                 }
                 ui.add_space(10.0);
                 section_label(ui, tr!("MOTORE", "ENGINE"));
-                ui.label(RichText::new(tr!("Si sceglie in alto (Veloce / Qualità); vale per le tracce che partono da quel momento.", "Chosen at the top (Fast / Quality); it applies to the tracks that start from then on.")).color(pal::MUTED));
+                ui.label(RichText::new(tr!("Si sceglie in alto (Veloce / Neural / Qualità); vale per le tracce che partono da quel momento.", "Chosen at the top (Fast / Neural / Quality); it applies to the tracks that start from then on.")).color(pal::MUTED));
                 ui.add_space(4.0);
                 ui.checkbox(&mut self.s_fast_bg, tr!("Velocità piena anche in secondo piano", "Full speed in the background too"))
                     .on_hover_text(tr!("Attiva: macOS non rallenta la coda quando la finestra è nascosta o lo schermo è spento. Spenta: più lenta, consuma meno. Vale dalla prossima traccia.", "On: macOS does not slow the queue when the window is hidden or the screen is off. Off: slower, uses less power. Applies from the next track."));
@@ -1482,6 +1499,7 @@ mod snapshot {
         let dir = std::env::temp_dir().join("azstems-ui-demo");
         let cfg = Config { settings_file: dir.join("settings.json") };
         let mut a = App::blank(cfg, None, Arc::new(Mutex::new(None)));
+        a.has_neural = true;
         a.demo_paused = Some(state == "paused");
         a.log_open = state == "paused";
         if state == "empty" {

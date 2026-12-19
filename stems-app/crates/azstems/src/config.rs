@@ -36,7 +36,7 @@ fn defaults() -> Map<String, Value> {
         // interface language: "en" | "it"
         "lang": "en",
         "engine": "stemd_fast",
-        // "fast" = htdemucs (~10x tempo reale) | "quality" = BS-RoFormer (~2x, più pulito)
+        // "fast" = htdemucs (~10x tempo reale) | "neural" = htdemucs sul Neural Engine | "quality" = BS-RoFormer (~2x, più pulito)
         "profile": "fast",
         // Stop/Continua della coda
         "paused": false,

@@ -76,6 +76,9 @@ the tracks on your rekordbox USB stick.
   [stemd](https://github.com/nsaintot/stemd) (MLX), and writes the masks.
   **Fast** profile (htdemucs): ~9× real time on an M1. **Quality** profile (BS-RoFormer):
   ~2× real time. Peak memory ~1.4 GB, so it runs on an 8 GB Mac.
+  Optional **Neural** profile: the same htdemucs network on the Neural Engine through Core ML,
+  which leaves the GPU almost free. Its first start takes ~30 s more. It computes in 16 bits and
+  can differ from Fast where the network hesitates between voice and melody.
 - **Test mode** by default: sets go to a mirror folder on the Mac. **Copy to stick** then copies
   them (only new or changed sets, atomic writes), and can also install the deck module set
   (`MODS/`), keeping your SSH key and settings and backing up the old set.
@@ -108,6 +111,14 @@ them to float16 (half the size, identical stems):
 ```sh
 pip install mlx
 python3 stems-app/tools/models_f16.py "<folder with Stemd's htdemucs.safetensors>"   # -> stems-app/models
+```
+
+**Neural Engine model (optional).** The app shows the **Neural** button only when
+`stems-app/models/htdemucs_ane.mlmodelc` was in place at bundling time. To make it (Python 3.12):
+
+```sh
+python3.12 -m venv ane && ane/bin/pip install torch==2.7.0 coremltools==9.0 demucs==4.1.0
+ane/bin/python stems-app/tools/ane_model.py     # downloads the official weights, -> stems-app/models
 ```
 
 **Deck module set (optional).** To let the app install the deck modules too, put an AZ-MODS
