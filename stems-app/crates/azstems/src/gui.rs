@@ -309,6 +309,7 @@ struct App {
     last_done: f64,
     settings_open: bool,
     s_mode: String,
+    s_fast_bg: bool,
     s_confirm: String,
     s_err: Option<String>,
     confirm_redo: bool,
@@ -358,7 +359,7 @@ impl App {
             usbs: Vec::new(), usb: None, last_scan: long_ago,
             lib: None, loading: None, lib_err: None, cur: None, collapsed: HashSet::new(), sel: HashSet::new(),
             jobs: Vec::new(), counts: HashMap::new(), log_open: false, archived: 0, visited: HashSet::new(), unused_n: 0, archive_open: false, unused: Vec::new(), unused_sel: HashSet::new(), arch_size: (0, 0.0), log: Vec::new(), last_poll: long_ago, last_done: 0.0,
-            settings_open: false, s_mode: String::new(), s_confirm: String::new(), s_err: None,
+            settings_open: false, s_mode: String::new(), s_fast_bg: true, s_confirm: String::new(), s_err: None,
             confirm_redo: false, notice: None, profile_now, real_now, demo_paused: None,
             export: None, export_confirm: String::new(),
         }
@@ -730,6 +731,7 @@ impl App {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.add(egui::Button::new(tr!("⚙  Impostazioni", "⚙  Settings")).min_size(vec2(0.0, 30.0))).clicked() {
                     self.s_mode = self.cfg.get_str("write_mode");
+                    self.s_fast_bg = self.cfg.load().get("full_speed").and_then(Value::as_bool).unwrap_or(true);
                     self.s_confirm.clear();
                     self.s_err = None;
                     self.settings_open = true;
@@ -1034,7 +1036,8 @@ impl App {
         let (queued, done, errors) = (count("queued") + count("waiting"), count("done"), count("error"));
         let paused = self.paused();
 
-        let working = self.jobs.iter().find(|j| get(j, "state") == "working").cloned();
+        // la più recente: quella prima può essere ancora in scrittura
+        let working = self.jobs.iter().rfind(|j| get(j, "state") == "working").cloned();
         card(ui, |ui| {
             ui.horizontal(|ui| {
                 section_label(ui, tr!("IN LAVORAZIONE", "IN PROGRESS"));
@@ -1320,6 +1323,9 @@ impl App {
                 ui.add_space(10.0);
                 section_label(ui, tr!("MOTORE", "ENGINE"));
                 ui.label(RichText::new(tr!("Si sceglie in alto (Veloce / Qualità); vale per le tracce che partono da quel momento.", "Chosen at the top (Fast / Quality); it applies to the tracks that start from then on.")).color(pal::MUTED));
+                ui.add_space(4.0);
+                ui.checkbox(&mut self.s_fast_bg, tr!("Velocità piena anche in secondo piano", "Full speed in the background too"))
+                    .on_hover_text(tr!("Attiva: macOS non rallenta la coda quando la finestra è nascosta o lo schermo è spento. Spenta: più lenta, consuma meno. Vale dalla prossima traccia.", "On: macOS does not slow the queue when the window is hidden or the screen is off. Off: slower, uses less power. Applies from the next track."));
                 ui.add_space(10.0);
                 section_label(ui, "CARTELLA DATI (CODA, LOG, TEMPORANEI)");
                 ui.label(RichText::new(self.cfg.data_dir().display().to_string()).size(11.5).color(pal::MUTED));
@@ -1343,10 +1349,10 @@ impl App {
                     if self.s_mode == "real" && !self.real_now && !crate::is_confirm(&self.s_confirm) {
                         self.s_err = Some(tr!("Per scrivere sulla chiavetta vera serve la conferma esplicita.", "Writing to the real stick needs an explicit confirmation.").into());
                     } else {
-                        match self.cfg.save(&json!({"write_mode": self.s_mode})) {
+                        match self.cfg.save(&json!({"write_mode": self.s_mode, "full_speed": self.s_fast_bg})) {
                             Ok(_) => {
                                 if let Some(q) = &self.q {
-                                    q.log(&trf!("impostazioni salvate: write_mode={}", "settings saved: write_mode={}", self.s_mode));
+                                    q.log(&trf!("impostazioni salvate: write_mode={} full_speed={}", "settings saved: write_mode={} full_speed={}", self.s_mode, self.s_fast_bg));
                                 }
                                 self.real_now = self.s_mode == "real";
                                 self.settings_open = false;

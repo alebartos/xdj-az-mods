@@ -170,6 +170,49 @@ pub struct NewTrack {
     pub length_s: f64,
 }
 
+/// Finché esiste, macOS non frena l'app in secondo piano (App Nap: 16 s invece di 4 per
+/// comprimere e scrivere una traccia). Il Mac può comunque andare in stop come prima.
+struct Awake(objc2::rc::Retained<objc2::runtime::ProtocolObject<dyn objc2_foundation::NSObjectProtocol>>);
+
+impl Awake {
+    fn begin() -> Self {
+        use objc2_foundation::{NSActivityOptions, NSProcessInfo, NSString};
+        Self(NSProcessInfo::processInfo().beginActivityWithOptions_reason(
+            NSActivityOptions::UserInitiatedAllowingIdleSystemSleep,
+            &NSString::from_str("AZ Stem queue"),
+        ))
+    }
+}
+
+impl Drop for Awake {
+    fn drop(&mut self) {
+        // SAFETY: il token viene da beginActivity e si chiude una volta sola.
+        unsafe { objc2_foundation::NSProcessInfo::processInfo().endActivity(&self.0) }
+    }
+}
+
+/// Traccia separata, da comprimere e scrivere.
+struct Ready {
+    track: PathBuf,
+    deck: Vec<f32>,
+    sep: azsep::Separated,
+    sha: Option<String>,
+    prof: &'static Profile,
+    t0: Instant,
+    sep_s: f64,
+}
+
+/// Compressione e scrittura in corso, mentre la GPU separa la traccia dopo. Mai più di una.
+struct Saving {
+    job: Map<String, Value>,
+    sha: Option<String>,
+    thread: std::thread::JoinHandle<()>,
+}
+
+/// Oltre questa durata si salva prima di separare la prossima: gli stem in RAM sono
+/// ~85 MB al minuto e il Mac ha 8 GB.
+const MAX_OVERLAP_S: usize = 10 * 60;
+
 #[derive(Clone)]
 pub struct Queue {
     pub cfg: Config,
@@ -441,8 +484,12 @@ impl Queue {
         let mut worker = azsep::Worker::new(models, log);
         worker.cancel = Some(PAUSED.clone());
         let mut idle_since = Instant::now();
+        let mut saving = None;
+        let mut awake = None;
         while !self.stop.load(Ordering::SeqCst) {
             if is_paused() {
+                self.wait_saved(&mut saving);
+                awake = None;
                 if worker.child_pid().is_some() {
                     worker.stop(); // in pausa: libera GPU e memoria
                     self.log(tr!("coda in pausa (Stop)", "queue paused (Stop)"));
@@ -453,9 +500,11 @@ impl Queue {
                 std::thread::sleep(Duration::from_millis(300));
                 continue;
             }
-            match self.step(&mut worker) {
+            match self.step(&mut worker, &mut saving, &mut awake) {
                 Ok(true) => idle_since = Instant::now(),
                 Ok(false) => {
+                    self.wait_saved(&mut saving);
+                    awake = None;
                     if worker.child_pid().is_some() && idle_since.elapsed() > IDLE_STOP {
                         worker.stop();
                     }
@@ -471,10 +520,19 @@ impl Queue {
             }
         }
         worker.stop();
+        self.wait_saved(&mut saving);
+    }
+
+    fn wait_saved(&self, saving: &mut Option<Saving>) {
+        if let Some(s) = saving.take()
+            && s.thread.join().is_err()
+        {
+            let _ = self.settle(&s.job, Err(anyhow::anyhow!("panic")));
+        }
     }
 
     /// Una traccia. Ritorna true se ha lavorato.
-    fn step(&self, worker: &mut azsep::Worker) -> Result<bool> {
+    fn step(&self, worker: &mut azsep::Worker, saving: &mut Option<Saving>, awake: &mut Option<Awake>) -> Result<bool> {
         let rows = self.rows("SELECT * FROM jobs WHERE state IN ('queued','waiting') ORDER BY id", [])?;
         let s = |r: &Map<String, Value>, k: &str| r.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
         let mounted = |r: &Map<String, Value>| Path::new(&s(r, "stick")).is_dir();
@@ -502,9 +560,41 @@ impl Queue {
         let Some(job) = rows.iter().find(|r| mounted(r)) else {
             return Ok(false);
         };
+        // riletto a ogni traccia: l'opzione vale dalla prossima
+        if self.cfg.load().get("full_speed").and_then(Value::as_bool).unwrap_or(true) {
+            awake.get_or_insert_with(Awake::begin);
+        } else {
+            *awake = None;
+        }
         let id = job.get("id").and_then(Value::as_i64).unwrap_or(0);
         self.set(id, &[("state", "working".into()), ("message", trf!("separazione con {}", "separating with {}", profile(&self.cfg).desc).into())])?;
-        if let Err(e) = self.process(job, worker) {
+        match self.separate(job, worker, saving) {
+            Ok(None) => {} // dall'archivio
+            Ok(Some(ready)) => {
+                self.wait_saved(saving);
+                let long = ready.sep.frames > MAX_OVERLAP_S * 44_100;
+                let (q, j, sha) = (self.clone(), job.clone(), ready.sha.clone());
+                let thread = std::thread::Builder::new().name("save".into()).spawn(move || {
+                    let res = q.save(&j, ready);
+                    if let Err(e) = q.settle(&j, res) {
+                        q.log(&trf!("ERRORE worker: {e:#}", "worker ERROR: {e:#}"));
+                    }
+                })?;
+                *saving = Some(Saving { job: job.clone(), sha, thread });
+                if long {
+                    self.wait_saved(saving);
+                }
+            }
+            Err(e) => self.settle(job, Err(e))?,
+        }
+        Ok(true)
+    }
+
+    /// Stato finale di un job non riuscito (niente da fare se è riuscito).
+    fn settle(&self, job: &Map<String, Value>, res: Result<()>) -> Result<()> {
+        let s = |r: &Map<String, Value>, k: &str| r.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
+        let id = job.get("id").and_then(Value::as_i64).unwrap_or(0);
+        if let Err(e) = res {
             let stick = s(job, "stick");
             if e.is::<azsep::Cancelled>() || is_paused() {
                 self.set(id, &[("state", "queued".into()), ("message", tr!("fermata (Stop): riparte con Continua", "stopped (Stop): resumes with Continue").into())])?;
@@ -526,10 +616,11 @@ impl Queue {
             }
             let _ = fs::remove_dir_all(self.tmp(id));
         }
-        Ok(true)
+        Ok(())
     }
 
-    fn process(&self, job: &Map<String, Value>, worker: &mut azsep::Worker) -> Result<()> {
+    /// Copia, decodifica e separa. `None`: il set era già nell'archivio ed è stato scritto.
+    fn separate(&self, job: &Map<String, Value>, worker: &mut azsep::Worker, saving: &mut Option<Saving>) -> Result<Option<Ready>> {
         let s = |k: &str| job.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
         let id = job.get("id").and_then(Value::as_i64).unwrap_or(0);
         let (stick_p, rel, key, name) = (s("stick"), s("track_rel"), s("key"), s("stick_name"));
@@ -546,7 +637,12 @@ impl Queue {
             let fp = azm::fingerprint(&src)?;
             let sha = sha256_file(&src)?;
             src_sha = Some(sha.clone());
+            // stesso file della traccia che si sta salvando: fra poco è nell'archivio
+            if saving.as_ref().is_some_and(|p| p.sha.as_ref() == Some(&sha)) {
+                self.wait_saved(saving);
+            }
             if let Some((data, engine, created)) = self.archive_get(&sha, fp) {
+                self.wait_saved(saving); // una scrittura alla volta: write_out pulisce le cartelle provvisorie
                 let out = self.write_out(&stick_p, &name, &rel, &src, &data, fp)?;
                 self.archive_link_job(&sha, &stick_p, &rel, &src);
                 let day = created.get(..10).unwrap_or("");
@@ -559,7 +655,7 @@ impl Queue {
                     ("message", trf!("dall'archivio in {:.1} s (fatto il {day})", "from the archive in {:.1} s (made on {day})", t0.elapsed().as_secs_f64()).into()),
                 ])?;
                 self.log(&trf!("job {id} {key}: dall'archivio ({engine}, {day}) -> {}", "job {id} {key}: from the archive ({engine}, {day}) -> {}", out.display()));
-                return Ok(());
+                return Ok(None);
             }
         }
         let too_long = |secs: f64| {
@@ -582,7 +678,17 @@ impl Queue {
         }
         let t1 = Instant::now();
         let sep = worker.separate(&deck)?;
-        let t2 = Instant::now();
+        let sep_s = t1.elapsed().as_secs_f64();
+        Ok(Some(Ready { track, deck, sep, sha: src_sha, prof, t0, sep_s }))
+    }
+
+    /// Comprime in stems.azm, scrive il set e lo mette nell'archivio.
+    fn save(&self, job: &Map<String, Value>, r: Ready) -> Result<()> {
+        let s = |k: &str| job.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
+        let id = job.get("id").and_then(Value::as_i64).unwrap_or(0);
+        let (stick_p, rel, key, name) = (s("stick"), s("track_rel"), s("key"), s("stick_name"));
+        let Ready { track, deck, sep, sha: src_sha, prof, t0, sep_s } = r;
+        let n = deck.len() / 2;
         let st: [&[f32]; 4] = [&sep.stems[0], &sep.stems[1], &sep.stems[2], &sep.stems[3]];
         let (data, _info) = azm::encode(&track, n, st, n, prof.desc)?;
         let resid = db_level((0..n * 2).map(|i| {
@@ -606,7 +712,6 @@ impl Queue {
         let _ = fs::remove_dir_all(self.tmp(id));
 
         let dur = n as f64 / 44_100.0;
-        let sep_s = (t2 - t1).as_secs_f64();
         let kb = data.len() as f64 / 1024.0;
         self.set(id, &[
             ("state", "done".into()),

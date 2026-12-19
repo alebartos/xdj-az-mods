@@ -20,6 +20,9 @@ libc = "0.2"
 sha2 = "0.10"
 # Finestra nativa (come Stemd.app). Niente "persistence": l'app non scrive nel disco interno.
 eframe = { version = "0.35.0", default-features = false, features = ["glow", "default_fonts"] }
+# App Nap: macOS slowed the queue while the window was hidden (already pulled in by eframe)
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSProcessInfo", "NSString", "NSObject"] }
 
 [dev-dependencies]
 # Render dell'interfaccia fuori schermo (GPU, nessuna finestra) per controllarla a occhio.

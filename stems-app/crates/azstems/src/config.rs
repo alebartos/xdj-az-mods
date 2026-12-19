@@ -40,6 +40,8 @@ fn defaults() -> Map<String, Value> {
         "profile": "fast",
         // Stop/Continua della coda
         "paused": false,
+        // true = macOS does not slow the queue when the window is in the background (App Nap)
+        "full_speed": true,
         "max_offset_samples": 8192,
         "max_residual_db": -30.0,
     });
