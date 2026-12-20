@@ -4,7 +4,7 @@
 #
 # Contents: Contents/MacOS/azstems (+ link to mlx.metallib), Contents/Resources/mlx.metallib
 # (the MLX kernels used at build time), the f16 models, optionally the deck module set (MODS),
-# Info.plist. Ad hoc signature: the app runs on the Mac that built it.
+# Info.plist. Ad hoc signature by default: the app runs on the Mac that built it.
 set -e
 : "${STEMS_APP:?first: source stems-app/build-env.sh}"
 (cd "$STEMS_APP" && cargo build --release -p azstems)
@@ -54,7 +54,9 @@ cat > "$APP/Contents/Info.plist" <<EOF
   <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 EOF
-codesign --force --deep -s - "$APP"
+# Set AZSTEM_SIGN_ID to a code signing identity in your keychain to keep macOS from asking for
+# the removable volume permission again after every build. Default: ad hoc.
+codesign --force --deep -s "${AZSTEM_SIGN_ID:--}" "$APP"
 # macOS caches the icon and Info.plist of earlier registrations: refresh and re-register.
 touch "$APP" "$APP/Contents/Info.plist"
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f -R "$APP" || true
